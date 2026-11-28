@@ -13,7 +13,7 @@ import {
   appVisible,
   onAppVisibilityChange,
 } from './connect-state.mjs'
-import { failureMessage, responseError, responseErrorData, serverError } from './connect-api.mjs'
+import { ServerError, failureMessage, responseError, responseErrorData, serverError } from './connect-api.mjs'
 import { CopyCommand, InlineActionConfirm, useAction, usePolledList } from './connect-ui.jsx'
 import BrowserAccessSection, { SharedWithMe, useSharedDirectory } from './BrowserAccessSection.jsx'
 
@@ -316,6 +316,8 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
     <div className="cn-list">
       {offers.map(offer => {
         const accepting = pending.includes(`accept:${offer.id}`)
+        // Accepting and declining one offer are exclusive answers.
+        const answering = accepting || pending.includes(`decline:${offer.id}`)
         const expired = offer.status === 'expired'
         return <article className="cn-outbound" key={offer.id}>
           <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
@@ -330,10 +332,10 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
             </span>
           </div>
           <div className="cn-outbound-actions">
-            {expired ? null : <button className="cn-btn cn-btn-sm" onClick={() => onAccept(offer)} disabled={stale || accepting}>
+            {expired ? null : <button className="cn-btn cn-btn-sm" onClick={() => onAccept(offer)} disabled={stale || answering}>
               {accepting ? 'Connecting…' : 'Accept'}
             </button>}
-            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onDecline(offer)} disabled={stale || accepting || pending.includes(`decline:${offer.id}`)}>
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onDecline(offer)} disabled={stale || answering}>
               {expired ? 'Remove' : 'Decline'}
             </button>
           </div>
@@ -345,7 +347,7 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
 
 function OutboundAccess({
   connections, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
-  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect,
+  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
   handleSupported = false, mode = 'command', handle = '', sentOffers = [],
   onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
@@ -468,7 +470,7 @@ function OutboundAccess({
             </div>
             <span className="cn-outbound-meta">{connection.target}</span>
             {stopped ? <span className="cn-outbound-meta">
-              {connection.status === 'ended' ? 'The connection was closed.' : 'The connection stopped unexpectedly.'} Reconnect to restore access, or remove it.
+              {connection.status === 'ended' ? 'The connection was closed.' : 'The connection stopped unexpectedly.'} {reconnectSupported ? 'Reconnect to restore access, or remove it.' : 'Remove it and grant access again.'}
             </span> : null}
           </div>
           <div className="cn-outbound-actions">
@@ -483,7 +485,7 @@ function OutboundAccess({
                 onChange={event => onToggleAgent(connection, event.target.checked)}
               />Full access
             </label> : null}
-            {stopped && !confirming ? <button
+            {stopped && reconnectSupported && !confirming ? <button
               className="cn-btn cn-btn-ghost cn-btn-sm"
               onClick={() => onReconnect(connection)}
               disabled={stale || reconnecting}
@@ -838,6 +840,7 @@ export default function App({ appId, token }) {
   const [accessAgent, setAccessAgent] = useState(false)
   const [grantMode, setGrantMode] = useState('handle')
   const [accessHandle, setAccessHandle] = useState('')
+  const [reconnectSupported, setReconnectSupported] = useState(true)
   const readySignalled = useRef(false)
   const action = useAction({ onStart: clearRevokeNotice })
   const pending = key => action.pending.includes(key)
@@ -1136,7 +1139,16 @@ export default function App({ appId, token }) {
 
   const reconnectOutboundAccess = connection => action.run(`reconnect:${connection.id}`, async () => {
     const response = await fetch(`/api/connect/outbound/${connection.id}/reconnect`, { method: 'POST', headers: headers() })
-    if (!response.ok) throw await serverError(response)
+    if (!response.ok) {
+      const refusal = await serverError(response)
+      // A Möbius without this route answers with the framework's bare 404 or
+      // 405, not a reason; stop offering an action it can't perform.
+      if (response.status === 405 || (response.status === 404 && refusal.message === 'Not Found')) {
+        setReconnectSupported(false)
+        throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
+      }
+      throw refusal
+    }
     await outbound.reload()
   }, `Couldn’t reconnect ${connection.label}.`)
 
@@ -1303,6 +1315,7 @@ export default function App({ appId, token }) {
         onKeep={() => setConfirmation(null)}
         onRevoke={revokeOutboundAccess}
         onReconnect={reconnectOutboundAccess}
+        reconnectSupported={reconnectSupported}
         handleSupported={offersSupported}
         mode={grantMode}
         handle={accessHandle}

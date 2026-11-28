@@ -78,3 +78,56 @@ test('a Möbius without handle offers keeps the pasted-command form', async () =
     assert.equal(await page.getByText(/not supported by this running Möbius/).count(), 0)
   } finally { await browser.close() }
 })
+
+test('accepting and declining one offer exclude each other while either is answered', async () => {
+  const state = { offers: { sent: [], received: [{ id: 'co_3', from_handle: 'ana', agent: false, status: 'pending' }] } }
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  const { browser, page, count } = await open(script, server(state, async request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers/received/co_3/decline') {
+      await held
+      state.offers.received = []
+      return { body: { ok: true } }
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Decline' }).click()
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Accept')?.disabled)
+    release()
+    await page.getByRole('heading', { name: 'Access offered to you' }).waitFor({ state: 'detached' })
+    assert.equal(count('POST', '/api/connect/offers/received/co_3/accept'), 0)
+  } finally { await browser.close() }
+})
+
+function stoppedAccess(write) {
+  const connections = [{ id: 'o_1', label: 'Laptop', target: 'https://example.com', online: false, status: 'error' }]
+  return request => {
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections, agent_access: true } }
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
+    return write(request)
+  }
+}
+
+test('a stopped access offers Reconnect and restarts it', async () => {
+  const { browser, page, count } = await open(script, stoppedAccess(request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') return { body: { id: 'o_1', online: true } }
+  }))
+  try {
+    await page.getByText('Stopped', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    await page.waitForFunction(() => document.querySelector('.cn-error') === null)
+    assert.equal(count('POST', '/api/connect/outbound/o_1/reconnect'), 1)
+  } finally { await browser.close() }
+})
+
+test('a Möbius without the reconnect route stops offering Reconnect and says why', async () => {
+  const { browser, page } = await open(script, stoppedAccess(request => {
+    if (request.path === '/api/connect/outbound/o_1/reconnect') return { status: 404, body: { detail: 'Not Found' } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    await page.getByText(/can’t reconnect access yet\. Update Möbius/).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0)
+    await page.getByText(/Remove it and grant access again\./).waitFor()
+  } finally { await browser.close() }
+})

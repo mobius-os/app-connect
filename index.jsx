@@ -86,6 +86,10 @@ const CSS = `
   .cn-agent-choice { display: flex; align-items: flex-start; gap: 9px; margin-top: 13px; font-size: 13px; line-height: 1.4; cursor: pointer; }
   .cn-agent-choice input, .cn-agent-toggle input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--cn-violet); flex: none; }
   .cn-agent-choice small { display: block; color: var(--muted); font-size: 11.5px; }
+  .cn-mode { display: inline-flex; gap: 2px; margin: 0 0 14px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+  .cn-mode button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font: 650 12.5px var(--font); cursor: pointer; }
+  .cn-mode button[aria-pressed="true"] { color: var(--text); background: var(--surface-2, rgba(127,127,127,.16)); }
+  .cn-mode button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
   .cn-agent-toggle { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--muted); font: 650 12.5px var(--font); white-space: nowrap; cursor: pointer; transition: background 160ms ease-out, color 160ms ease-out; }
   .cn-agent-toggle:hover { background: var(--surface-2); }
   .cn-agent-toggle.is-on { color: var(--text); border-color: color-mix(in srgb, var(--cn-violet) 45%, var(--border)); background: color-mix(in srgb, var(--cn-violet) 10%, transparent); }
@@ -300,10 +304,53 @@ function DisconnectPanel({
   </div>
 }
 
+function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
+  if (!offers.length) return null
+  return <section className="cn-section cn-section-first" aria-labelledby="cn-offers-title">
+    <div className="cn-section-head">
+      <div className="cn-section-heading">
+        <h2 className="cn-secttitle" id="cn-offers-title">Access offered to you</h2>
+        <span className="cn-count">{offers.length}</span>
+      </div>
+    </div>
+    <div className="cn-list">
+      {offers.map(offer => {
+        const accepting = pending.includes(`accept:${offer.id}`)
+        const expired = offer.status === 'expired'
+        return <article className="cn-outbound" key={offer.id}>
+          <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
+          <div className="cn-outbound-copy">
+            <div className="cn-host-top">
+              <span className="cn-outbound-name">@{offer.from_handle}’s Möbius</span>
+              <span className={`cn-pill ${expired ? '' : 'busy'}`}><span className="cn-pill-dot" aria-hidden="true"/>{expired ? 'Expired' : 'New offer'}</span>
+            </div>
+            <span className="cn-outbound-meta">
+              {expired ? 'This offer expired. Ask them to send a new one.'
+                : `@${offer.from_handle} offered you control of their Möbius${offer.agent ? ', with full access' : ''}. Accepting adds it to Machines you control.`}
+            </span>
+          </div>
+          <div className="cn-outbound-actions">
+            {expired ? null : <button className="cn-btn cn-btn-sm" onClick={() => onAccept(offer)} disabled={stale || accepting}>
+              {accepting ? 'Connecting…' : 'Accept'}
+            </button>}
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onDecline(offer)} disabled={stale || accepting || pending.includes(`decline:${offer.id}`)}>
+              {expired ? 'Remove' : 'Decline'}
+            </button>
+          </div>
+        </article>
+      })}
+    </div>
+  </section>
+}
+
 function OutboundAccess({
   connections, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
-  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent,
+  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect,
+  handleSupported = false, mode = 'command', handle = '', sentOffers = [],
+  onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
+  const byHandle = handleSupported && mode === 'handle'
+  const handleReady = /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
   return <section className="cn-section" aria-labelledby="cn-access-title">
     <div className="cn-section-head">
       <div className="cn-section-heading">
@@ -316,7 +363,26 @@ function OutboundAccess({
     </div>
 
     {open ? <div className="cn-inline-form cn-access-form">
-      <div className="cn-share-grid">
+      {handleSupported ? <div className="cn-mode" role="group" aria-label="How to grant access">
+        <button type="button" aria-pressed={byHandle} onClick={() => onMode('handle')}>By @handle</button>
+        <button type="button" aria-pressed={!byHandle} onClick={() => onMode('command')}>Paste command</button>
+      </div> : null}
+      {byHandle ? <div className="cn-share-grid">
+        <label className="cn-field">
+          <span className="cn-label">Their Möbius @handle</span>
+          <input
+            className="cn-input"
+            value={handle}
+            maxLength={31}
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="@alex"
+            onChange={event => onHandle(event.target.value)}
+          />
+        </label>
+      </div> : <div className="cn-share-grid">
         <label className="cn-field">
           <span className="cn-label">Name</span>
           <input
@@ -339,27 +405,57 @@ function OutboundAccess({
             onChange={event => onCommand(event.target.value)}
           />
         </label>
-      </div>
+      </div>}
       {agentSupported ? <label className="cn-agent-choice">
         <input type="checkbox" checked={agent} onChange={event => onAgent(event.target.checked)}/>
         <span>Full access
           <small>It can also use this Möbius the way your chats’ agent does, with owner-level authority.</small>
         </span>
       </label> : null}
-      <div className="cn-form-footer">
+      {byHandle ? <div className="cn-form-footer">
+        <p className="cn-share-warning">They get full command access once they accept, until you revoke it.</p>
+        <button className="cn-btn" onClick={onSendOffer} disabled={stale || pending.includes('send-offer') || !handleReady}>
+          {pending.includes('send-offer') ? 'Sending…' : 'Send offer'}
+        </button>
+      </div> : <div className="cn-form-footer">
         <p className="cn-share-warning">Full command access until you revoke it.</p>
         <button className="cn-btn" onClick={onGrant} disabled={stale || pending.includes('grant-access') || !label.trim() || !command.trim()}>
           {pending.includes('grant-access') ? 'Connecting…' : 'Grant access'}
         </button>
-      </div>
+      </div>}
     </div> : null}
 
     {revokeNotice ? <p className="cn-browser-note" role="status">{revokeNotice}</p> : null}
+    {sentOffers.length ? <div className="cn-list" aria-label="Access offers waiting to be accepted">
+      {sentOffers.map(offer => <article className="cn-outbound" key={offer.id}>
+        <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
+        <div className="cn-outbound-copy">
+          <div className="cn-host-top">
+            <span className="cn-outbound-name">@{offer.handle}</span>
+            <span className={`cn-pill ${offer.status === 'expired' ? '' : 'wait'}`}><span className="cn-pill-dot" aria-hidden="true"/>{offer.status === 'expired' ? 'Offer expired' : 'Offer sent'}</span>
+          </div>
+          <span className="cn-outbound-meta">
+            {offer.status === 'expired' ? 'They didn’t accept in time. Withdraw it and send a new one.'
+              : `Waiting for @${offer.handle} to accept in their Connect${offer.agent ? ' · Full access' : ''}.`}
+          </span>
+        </div>
+        <div className="cn-outbound-actions">
+          <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={stale || pending.includes(`withdraw:${offer.id}`)}>
+            {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
+          </button>
+        </div>
+      </article>)}
+    </div> : null}
     {connections.length ? <div className="cn-list" aria-label="Machines that can control this Möbius">
       {connections.map(connection => {
         const confirming = confirmingId === connection.id
         const revoking = pending.includes(`revoke:${connection.id}`)
-        const status = connection.online ? 'Service running' : (connection.status === 'ended' ? 'Ended' : 'Needs attention')
+        const stopped = !connection.online && (connection.status === 'ended' || connection.status === 'error')
+        const reconnecting = pending.includes(`reconnect:${connection.id}`)
+        const status = connection.online ? 'Service running'
+          : connection.status === 'ended' ? 'Ended'
+          : connection.status === 'error' ? 'Stopped'
+          : 'Connecting…'
         const statusClass = connection.online ? 'on' : (connection.status === 'ended' ? '' : 'wait')
         return <article className={`cn-outbound${confirming ? ' is-confirming' : ''}`} key={connection.id}>
           <div className="cn-host-symbol" aria-hidden="true">
@@ -371,6 +467,9 @@ function OutboundAccess({
               <span className={`cn-pill ${statusClass}`}><span className="cn-pill-dot" aria-hidden="true"/>{status}</span>
             </div>
             <span className="cn-outbound-meta">{connection.target}</span>
+            {stopped ? <span className="cn-outbound-meta">
+              {connection.status === 'ended' ? 'The connection was closed.' : 'The connection stopped unexpectedly.'} Reconnect to restore access, or remove it.
+            </span> : null}
           </div>
           <div className="cn-outbound-actions">
             {agentSupported && connection.status === 'active' ? <label
@@ -384,6 +483,11 @@ function OutboundAccess({
                 onChange={event => onToggleAgent(connection, event.target.checked)}
               />Full access
             </label> : null}
+            {stopped && !confirming ? <button
+              className="cn-btn cn-btn-ghost cn-btn-sm"
+              onClick={() => onReconnect(connection)}
+              disabled={stale || reconnecting}
+            >{reconnecting ? 'Reconnecting…' : 'Reconnect'}</button> : null}
             <InlineActionConfirm
               open={confirming}
               triggerLabel={connection.online ? 'Revoke access' : 'Remove access'}
@@ -398,7 +502,7 @@ function OutboundAccess({
           </div>
         </article>
       })}
-    </div> : <div className="cn-empty-row">No machines have access.</div>}
+    </div> : sentOffers.length ? null : <div className="cn-empty-row">No machines have access.</div>}
   </section>
 }
 
@@ -732,6 +836,8 @@ export default function App({ appId, token }) {
   // Any next action, in any section, supersedes the last revoke's note.
   const clearRevokeNotice = useCallback(() => setRevokeNotice(null), [])
   const [accessAgent, setAccessAgent] = useState(false)
+  const [grantMode, setGrantMode] = useState('handle')
+  const [accessHandle, setAccessHandle] = useState('')
   const readySignalled = useRef(false)
   const action = useAction({ onStart: clearRevokeNotice })
   const pending = key => action.pending.includes(key)
@@ -749,6 +855,9 @@ export default function App({ appId, token }) {
     interval: items => pairing || items.some(host => host.busy) ? 1500 : 5000,
   })
   const outbound = usePolledList('/api/connect/outbound', 'connections', 'Shared access', headers, { poll: onMachines })
+  // Platforms without handle offers answer 404; Connect then offers only the pasted command.
+  const offers = usePolledList('/api/connect/offers', 'received', 'Access offers', headers, { poll: onMachines })
+  const offersSupported = offers.status === 'ready' || offers.status === 'stale'
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
@@ -966,6 +1075,7 @@ export default function App({ appId, token }) {
     setAccessLabel('')
     setAccessCommand('')
     setAccessAgent(false)
+    setAccessHandle('')
   }
 
   const grantOutboundAccess = () => action.run('grant-access', async () => {
@@ -989,6 +1099,46 @@ export default function App({ appId, token }) {
     if (!response.ok) throw await serverError(response)
     await outbound.reload()
   }, 'Couldn’t change full access.')
+
+  const sendAccessOffer = () => action.run('send-offer', async () => {
+    const response = await fetch('/api/connect/offers', {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ handle: accessHandle.trim(), agent: accessAgent }),
+    })
+    if (!response.ok) throw await serverError(response)
+    const sent = await response.json().catch(() => null)
+    closeSharing()
+    setRevokeNotice(response.status === 202
+      ? `Their Möbius didn’t confirm the offer. It may still arrive; withdraw it below if you change your mind.`
+      : `Offer sent to @${sent?.handle || accessHandle.trim().replace(/^@/, '')}. They’ll get access once they accept it in their Connect.`)
+    await offers.reload()
+  }, 'Couldn’t send the offer.')
+
+  const withdrawAccessOffer = offer => action.run(`withdraw:${offer.id}`, async () => {
+    const response = await fetch(`/api/connect/offers/sent/${offer.id}`, { method: 'DELETE', headers: headers() })
+    if (!response.ok && response.status !== 404) throw await serverError(response)
+    setRevokeNotice(null)
+    await offers.reload()
+  }, 'Couldn’t withdraw the offer.')
+
+  const acceptAccessOffer = offer => action.run(`accept:${offer.id}`, async () => {
+    const response = await fetch(`/api/connect/offers/received/${offer.id}/accept`, { method: 'POST', headers: headers() })
+    if (!response.ok) throw await serverError(response)
+    await Promise.all([offers.reload(), hosts.reload()])
+  }, `Couldn’t accept @${offer.from_handle}’s offer.`)
+
+  const declineAccessOffer = offer => action.run(`decline:${offer.id}`, async () => {
+    const response = await fetch(`/api/connect/offers/received/${offer.id}/decline`, { method: 'POST', headers: headers() })
+    if (!response.ok && response.status !== 404) throw await serverError(response)
+    await offers.reload()
+  }, 'Couldn’t decline the offer.')
+
+  const reconnectOutboundAccess = connection => action.run(`reconnect:${connection.id}`, async () => {
+    const response = await fetch(`/api/connect/outbound/${connection.id}/reconnect`, { method: 'POST', headers: headers() })
+    if (!response.ok) throw await serverError(response)
+    await outbound.reload()
+  }, `Couldn’t reconnect ${connection.label}.`)
 
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {
     const response = await fetch(`/api/connect/outbound/${connection.id}`, { method: 'DELETE', headers: headers() })
@@ -1031,7 +1181,14 @@ export default function App({ appId, token }) {
         <button className="cn-tab" type="button" role="tab" id="cn-tab-shared" ref={sharedTab} tabIndex={onMachines ? -1 : 0} aria-controls="cn-panel-shared" aria-selected={!onMachines} onClick={() => selectTab('shared')}>Shared Möbius{onMachines && directory.unread > 0 ? <span className="cn-tab-badge" aria-label={`${directory.unread} unread invitations`}>{directory.unread}</span> : null}</button>
       </div>
       <div className="cn-tab-panel" id="cn-panel-machines" role="tabpanel" aria-labelledby="cn-tab-machines" hidden={!onMachines}>
-      {hosts.status === 'ready' || machinesStale ? <section className="cn-section cn-section-first" aria-labelledby="cn-machines">
+      <ReceivedOffers
+        offers={offersSupported ? offers.items : []}
+        pending={action.pending}
+        stale={offers.status === 'stale'}
+        onAccept={acceptAccessOffer}
+        onDecline={declineAccessOffer}
+      />
+      {hosts.status === 'ready' || machinesStale ? <section className={`cn-section${offersSupported && offers.items.length ? '' : ' cn-section-first'}`} aria-labelledby="cn-machines">
         <div className="cn-section-head">
           <div className="cn-section-heading">
             <h2 className="cn-secttitle" id="cn-machines">Machines you control</h2>
@@ -1145,6 +1302,15 @@ export default function App({ appId, token }) {
         onConfirm={id => setConfirmation({ kind: 'revoke', id })}
         onKeep={() => setConfirmation(null)}
         onRevoke={revokeOutboundAccess}
+        onReconnect={reconnectOutboundAccess}
+        handleSupported={offersSupported}
+        mode={grantMode}
+        handle={accessHandle}
+        sentOffers={offersSupported ? offers.data?.sent || [] : []}
+        onMode={setGrantMode}
+        onHandle={setAccessHandle}
+        onSendOffer={sendAccessOffer}
+        onWithdrawOffer={withdrawAccessOffer}
       /> : null}
       </div>
       <div className="cn-tab-panel cn-shared-panel" id="cn-panel-shared" role="tabpanel" aria-labelledby="cn-tab-shared" hidden={onMachines}>

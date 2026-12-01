@@ -26,11 +26,13 @@ const CSS = `
   * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
   .cn-root {
     --cn-violet: var(--accent); --cn-mint: var(--green);
-    /* Text-safe status colours: the theme's text roles, or the base role on older Möbius. */
-    --cn-ok-text: var(--green-text, var(--green));
-    --cn-warn-text: var(--warning-text, var(--warning));
-    --cn-error-text: var(--danger-text, var(--danger));
-    --cn-violet-text: var(--accent-text, var(--accent));
+    /* Hosts before the text and fill roles need contrast-adjusted base colours. */
+    --cn-ok-text: var(--green-text, color-mix(in srgb, var(--green), var(--text) 55%));
+    --cn-warn-text: var(--warning-text, var(--warning, var(--text)));
+    --cn-error-text: var(--danger-text, color-mix(in srgb, var(--danger), var(--text) 40%));
+    --cn-violet-text: var(--accent-text, color-mix(in srgb, var(--accent), var(--text) 40%));
+    --cn-accent-fill: var(--accent-fill, color-mix(in srgb, var(--accent) 78%, black));
+    --cn-danger-fill: var(--danger-fill, color-mix(in srgb, var(--danger) 70%, black));
     min-height: 100%; color: var(--text); background: var(--bg); font-family: var(--font);
   }
   .cn-head { width: 100%; background: var(--bg); }
@@ -47,7 +49,7 @@ const CSS = `
   .cn-tab[aria-selected="true"] { color: var(--text); }
   .cn-tab[aria-selected="true"]::after { content: ''; position: absolute; bottom: -1px; left: 0; right: 0; height: 2px; background: var(--cn-violet); }
   .cn-tab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .cn-tab-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; color: var(--accent-fg); background: var(--accent-fill, var(--cn-violet)); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .cn-tab-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; color: var(--accent-fg); background: var(--cn-accent-fill); font-size: 10px; font-variant-numeric: tabular-nums; }
   .cn-tab-panel[hidden] { display: none; }
   .cn-shared-panel > .cn-section:first-child { margin-top: 0; padding-top: 0; }
   .cn-shared-actions { display: flex; align-items: center; gap: 8px; flex: none; }
@@ -65,15 +67,15 @@ const CSS = `
   .cn-input { width: 100%; height: 46px; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--text); background: var(--bg); caret-color: var(--cn-violet); font: 14px var(--font); }
   .cn-input::placeholder { color: color-mix(in srgb, var(--muted) 78%, transparent); }
   .cn-input:focus { outline: 2px solid color-mix(in srgb, var(--cn-violet) 58%, transparent); outline-offset: 1px; border-color: var(--cn-violet); }
-  .cn-btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 15px; border: 1px solid transparent; border-radius: 11px; background: var(--accent-fill, var(--cn-violet)); color: var(--accent-fg); font: 650 13px var(--font); cursor: pointer; white-space: nowrap; transition: background 160ms ease-out, transform 160ms ease-out; }
-  .cn-btn:hover:not(:disabled) { background: var(--accent-fill-hover, var(--accent-hover)); }
+  .cn-btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 15px; border: 1px solid transparent; border-radius: 11px; background: var(--cn-accent-fill); color: var(--accent-fg); font: 650 13px var(--font); cursor: pointer; white-space: nowrap; transition: background 160ms ease-out, transform 160ms ease-out; }
+  .cn-btn:hover:not(:disabled) { background: var(--accent-fill-hover, color-mix(in srgb, var(--cn-accent-fill) 90%, black)); }
   .cn-btn:active:not(:disabled) { transform: scale(.98); }
   .cn-btn:disabled { opacity: .48; cursor: default; }
   .cn-btn:focus-visible, .cn-host-toggle:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .cn-btn-ghost { color: var(--text); background: transparent; border-color: var(--border); }
   .cn-btn-ghost:hover:not(:disabled) { background: var(--surface-2); }
-  .cn-btn-danger { color: var(--accent-fg); background: var(--danger-fill, var(--danger)); }
-  .cn-btn-danger:hover:not(:disabled) { background: var(--danger-fill, var(--danger)); filter: brightness(1.08); }
+  .cn-btn-danger { background: var(--cn-danger-fill); }
+  .cn-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--cn-danger-fill) 88%, black); }
   .cn-btn-sm { min-height: 44px; padding: 0 13px; font-size: 12.5px; }
 
   .cn-inline-form { margin: 0 0 14px; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }

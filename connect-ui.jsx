@@ -9,16 +9,23 @@ export function usePolledList(url, field, label, headers, { interval = 5000, pol
   const [list, setList] = useState(INITIAL_LIST)
   const sequence = useRef(0)
   const started = useRef(false)
+  const inFlight = useRef(null)
 
   const reload = useCallback(async () => {
     const request = ++sequence.current
-    const result = await loadConnectionList(url, field, label, headers())
-    if (request === sequence.current) setList(previous => nextList(previous, result))
+    inFlight.current = request
+    try {
+      const result = await loadConnectionList(url, field, label, headers())
+      if (request === sequence.current) setList(previous => nextList(previous, result))
+    } finally {
+      if (inFlight.current === request) inFlight.current = null
+    }
   }, [url, field, label, headers])
 
   // A local change supersedes any read that is already in flight.
   const update = useCallback(change => {
     sequence.current += 1
+    inFlight.current = null
     setList(previous => ({ ...previous, items: change(previous.items) }))
   }, [])
 
@@ -29,9 +36,12 @@ export function usePolledList(url, field, label, headers, { interval = 5000, pol
     started.current = true
     reload()
     if (!poll) return undefined
-    const tick = () => { if (appVisible()) reload() }
+    // Timed reads do not supersede a slower read forever. Explicit reloads
+    // and visibility resumes may still supersede one after an action or pause.
+    const tick = () => { if (appVisible() && inFlight.current === null) reload() }
+    const resume = () => { if (appVisible()) reload() }
     const timer = setInterval(tick, every)
-    const stopVisibility = onAppVisibilityChange(tick)
+    const stopVisibility = onAppVisibilityChange(resume)
     return () => {
       // A read already in flight still lands: pausing must not lose the first list.
       clearInterval(timer)

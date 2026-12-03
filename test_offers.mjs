@@ -63,7 +63,7 @@ test('granting by @handle sends an offer, lists it as waiting, and withdraws it'
 
     await page.getByRole('button', { name: 'Withdraw' }).click()
     // The platform answers {ok:true} whether or not they had accepted first.
-    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.').waitFor()
     await page.getByText('No machines have access.').waitFor()
   } finally { await browser.close() }
 })
@@ -203,7 +203,7 @@ test('withdrawing an offer whose access already exists never says that access en
   try {
     await page.getByText('@bob’s Möbius', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Withdraw' }).click()
-    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.').waitFor()
     assert.equal(await page.getByText(/withdrawn|no longer has access/).count(), 0)
     await page.getByText('@bob’s Möbius', { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Revoke access' }).count(), 1)
@@ -221,7 +221,7 @@ test('a withdraw the platform answered is reported even when the list cannot ref
   }))
   try {
     await page.getByRole('button', { name: 'Withdraw' }).click()
-    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.').waitFor()
     // The kept offer list is stale, so offer actions wait for a fresh one.
     assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
     await page.getByText(/Offer changes are paused until they refresh/).waitFor()
@@ -242,7 +242,7 @@ test('a sent offer whose answer was lost stays unknown, never matched by handle'
     const reads = count('GET', '/api/connect/offers')
     await page.getByRole('button', { name: 'Send offer' }).click()
     await page.getByText('Couldn’t confirm whether the offer to @cyd was sent. Check the offers listed below before sending it again.').waitFor()
-    assert.equal(await page.getByText(/is listed below|Offer sent to/).count(), 0)
+    assert.equal(await page.getByText(/To end their access|Offer sent to/).count(), 0)
     // Only the sequenced list refresh; no second read to guess from.
     assert.equal(count('GET', '/api/connect/offers') - reads, 1)
 
@@ -264,7 +264,7 @@ test('a delivered offer reports the state the platform saved, withdrawn or accep
     await page.getByRole('button', { name: 'Grant access' }).click()
     await page.getByLabel('Their Möbius @handle').fill('@eve')
     await page.getByRole('button', { name: 'Send offer' }).click()
-    await page.getByText('The offer reached @eve but was withdrawn meanwhile. If they accepted it first, revoke their access below.').waitFor()
+    await page.getByText('The offer reached @eve but was withdrawn meanwhile. If they accepted it first, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.').waitFor()
     assert.equal(await page.getByText(/Offer sent to/).count(), 0)
 
     answer = () => {
@@ -274,7 +274,7 @@ test('a delivered offer reports the state the platform saved, withdrawn or accep
     await page.getByRole('button', { name: 'Grant access' }).click()
     await page.getByLabel('Their Möbius @handle').fill('@eve')
     await page.getByRole('button', { name: 'Send offer' }).click()
-    await page.getByText('@eve already accepted the offer. Their access is listed below; revoke it there.').waitFor()
+    await page.getByText('@eve already accepted the offer. To end their access, use Revoke access on their machine under “Can control this Möbius”.').waitFor()
     await page.getByRole('button', { name: 'Revoke access' }).waitFor()
 
   } finally { await browser.close() }
@@ -300,7 +300,7 @@ test('an offer their Möbius never confirmed says so, also after Connect is reop
     await page.getByRole('button', { name: 'Grant access' }).click()
     await page.getByLabel('Their Möbius @handle').fill('fay')
     await page.getByRole('button', { name: 'Send offer' }).click()
-    await page.getByText(/Their Möbius didn’t confirm the offer to @fay yet\. It may still arrive\./).waitFor()
+    await page.getByText('Their Möbius didn’t confirm the offer to @fay yet. It may still arrive. Until they accept, you can withdraw it below; after that, end their access with Revoke access on their machine under “Can control this Möbius” instead.').waitFor()
     await unconfirmed()
 
     // Reopened: only the listed offer remains, without the send's own notice.
@@ -334,14 +334,14 @@ test('a withdraw is judged by its answer: gone, missing route, or lost', async (
   const withdraw = who => page.locator('article', { hasText: `@${who}` }).getByRole('button', { name: 'Withdraw' })
   try {
     await withdraw('ann').click()
-    await page.getByText('The offer to @ann is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    await page.getByText('The offer to @ann is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.').waitFor()
 
     await withdraw('ben').click()
     await page.getByText('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.').waitFor()
 
     const reads = count('GET', '/api/connect/offers')
     await withdraw('cat').click()
-    await page.getByText('Couldn’t confirm whether the offer to @cat was withdrawn. If they already accepted it, revoke their access below once the list refreshes.').waitFor()
+    await page.getByText('Couldn’t confirm whether the offer to @cat was withdrawn. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius” once that list loads.').waitFor()
     assert.equal(count('GET', '/api/connect/offers') - reads, 1)
     await page.getByText('Waiting for @cat to accept in their Connect.').waitFor()
   } finally { await browser.close() }
@@ -667,7 +667,8 @@ test('a pasted grant being connected keeps its draft until it is answered', asyn
 // Withdrawing a sent offer needs only the offers list and its own action, so
 // the machines list loading, stale or failed never hides or blocks it. It
 // still never claims an accepted access ended: only Revoke removes that.
-const WITHDRAWN = 'The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.'
+const UNLOADED = 'The machines that can control this Möbius haven’t loaded, so Revoke access isn’t available here yet.'
+const WITHDRAWN = 'The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it with Revoke access on their machine under “Can control this Möbius”.'
 
 test('a sent offer shows and withdraws before the machines list first loads', async () => {
   let release
@@ -686,6 +687,7 @@ test('a sent offer shows and withdraws before the machines list first loads', as
     await page.getByText('Waiting for @bob to accept in their Connect.').waitFor()
     // Nothing about machines is claimed, and granting waits for that list.
     assert.equal(await page.getByText('No machines have access.').count(), 0)
+    await page.getByText(UNLOADED).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Grant access' }).isDisabled(), true)
     const withdraw = page.getByRole('button', { name: 'Withdraw' })
     assert.equal(await withdraw.isDisabled(), false)
@@ -694,8 +696,12 @@ test('a sent offer shows and withdraws before the machines list first loads', as
     assert.equal(count('DELETE', '/api/connect/offers/sent/co_20'), 1)
     assert.equal(count('DELETE', '/api/connect/outbound/o1'), 0)
 
+    // Nothing points "below" at a list that isn't there.
+    assert.equal(await page.getByText(/revoke[^.]*below/i).count(), 0)
+
     release()
     await page.getByText('Ana’s laptop').waitFor()
+    assert.equal(await page.getByText(UNLOADED).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Revoke access' }).isDisabled(), false)
   } finally { release(); await browser.close() }
 })
@@ -722,7 +728,10 @@ for (const [failure, answer] of [['stale', { status: 503 }], ['failed', { status
         await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Revoke access')?.disabled === true, null, { timeout: 12000 })
       } else {
         await page.getByText('Ana’s laptop').waitFor({ state: 'detached', timeout: 12000 })
+        await page.getByText(UNLOADED).waitFor()
       }
+      // A stale list still shows its machines and their Revoke control.
+      if (failure === 'stale') assert.equal(await page.getByText(UNLOADED).count(), 0)
       await page.getByText('Waiting for @bob to accept in their Connect · Full access.').waitFor()
       const withdraw = page.getByRole('button', { name: 'Withdraw' })
       assert.equal(await withdraw.isDisabled(), false)
@@ -731,6 +740,7 @@ for (const [failure, answer] of [['stale', { status: 503 }], ['failed', { status
       assert.equal(count('DELETE', '/api/connect/offers/sent/co_21'), 1)
       assert.equal(count('DELETE', '/api/connect/outbound/o2'), 0)
       assert.equal(await page.getByText('@bob', { exact: true }).count(), 0)
+      assert.equal(await page.getByText(/revoke[^.]*below/i).count(), 0)
     } finally { await browser.close() }
   })
 }

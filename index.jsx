@@ -30,12 +30,16 @@ const OUTBOUND_STATUS = new Map([
   ['revoked', ['Revoked', '']],
 ])
 
+// Where accepted access is ended. Notices name the control and its section
+// rather than "below": the machines list may not be loaded when they show.
+const REVOKE_THERE = 'with Revoke access on their machine under “Can control this Möbius”'
+
 // What the platform says happened to a delivered offer, by its saved state.
 const SENT_OUTCOME = new Map([
   ['pending', who => `Offer sent to ${who}. They’ll get access once they accept it in their Connect.`],
   ['redeeming', who => `${who} is accepting the offer now. Their access shows below once it connects.`],
-  ['connected', who => `${who} already accepted the offer. Their access is listed below; revoke it there.`],
-  ['withdrawn', who => `The offer reached ${who} but was withdrawn meanwhile. If they accepted it first, revoke their access below.`],
+  ['connected', who => `${who} already accepted the offer. To end their access, use Revoke access on their machine under “Can control this Möbius”.`],
+  ['withdrawn', who => `The offer reached ${who} but was withdrawn meanwhile. If they accepted it first, withdrawing doesn’t remove their access; end it ${REVOKE_THERE}.`],
 ])
 
 const CSS = `
@@ -460,6 +464,7 @@ function OutboundAccess({
     </div> : null}
 
     {revokeNotice ? <p className="cn-browser-note" role="status">{revokeNotice}</p> : null}
+    {connectionsShown ? null : <p className="cn-browser-note" role="status">The machines that can control this Möbius haven’t loaded, so Revoke access isn’t available here yet.</p>}
     {sentOffers.length && offersPaused ? <p className="cn-browser-note" role="status">Showing the last offers that loaded. Offer changes are paused until they refresh.</p> : null}
     {sentOffers.length ? <div className="cn-list" aria-label="Access offers waiting to be accepted">
       {sentOffers.map(offer => {
@@ -1208,7 +1213,7 @@ export default function App({ appId, token }) {
     }
     closeSharing()
     setRevokeNotice(response.status === 202
-      ? `Their Möbius didn’t confirm the offer to ${sentTo} yet. It may still arrive. Until they accept, you can withdraw it below; after that, revoke their access instead.`
+      ? `Their Möbius didn’t confirm the offer to ${sentTo} yet. It may still arrive. Until they accept, you can withdraw it below; after that, end their access ${REVOKE_THERE} instead.`
       : outcome(sentTo))
   }, 'Couldn’t send the offer.')
 
@@ -1229,9 +1234,9 @@ export default function App({ appId, token }) {
     await offers.reload()
     if (refusal === null) throw new ServerError('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.')
     if (!answered) {
-      throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, revoke their access below once the list refreshes.`)
+      throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE} once that list loads.`)
     }
-    setRevokeNotice(`The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.`)
+    setRevokeNotice(`The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE}.`)
   }, 'Couldn’t withdraw the offer.')
 
   const acceptAccessOffer = offer => action.run(`accept:${offer.id}`, async () => {

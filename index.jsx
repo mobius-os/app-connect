@@ -370,6 +370,11 @@ function OutboundAccess({
   onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
   const byHandle = handleSupported && mode === 'handle'
+  // A grant's answer closes and clears the form, so while either grant is out
+  // the draft it was sent from can't change, be cancelled, or switch modes.
+  const sending = pending.includes('send-offer')
+  const connecting = pending.includes('grant-access')
+  const submitting = sending || connecting
   const handleReady = /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
   // Offer actions read both lists, so either not freshly loaded pauses them.
   const paused = stale || offersPaused
@@ -379,15 +384,15 @@ function OutboundAccess({
         <h2 className="cn-secttitle" id="cn-access-title">Can control this Möbius</h2>
         <span className="cn-count">{connections.length}</span>
       </div>
-      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={stale && !open}>
+      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={open ? submitting : stale}>
         {open ? 'Cancel' : <><Plus size={16}/>Grant access</>}
       </button>
     </div>
 
     {open ? <div className="cn-inline-form cn-access-form">
       {handleSupported ? <div className="cn-mode" role="group" aria-label="How to grant access">
-        <button type="button" aria-pressed={byHandle} onClick={() => onMode('handle')}>By @handle</button>
-        <button type="button" aria-pressed={!byHandle} onClick={() => onMode('command')}>Paste command</button>
+        <button type="button" aria-pressed={byHandle} onClick={() => onMode('handle')} disabled={submitting}>By @handle</button>
+        <button type="button" aria-pressed={!byHandle} onClick={() => onMode('command')} disabled={submitting}>Paste command</button>
       </div> : null}
       {byHandle ? <div className="cn-share-grid">
         <label className="cn-field">
@@ -401,6 +406,7 @@ function OutboundAccess({
             autoCapitalize="none"
             spellCheck={false}
             placeholder="@alex"
+            disabled={submitting}
             onChange={event => onHandle(event.target.value)}
           />
         </label>
@@ -413,6 +419,7 @@ function OutboundAccess({
             maxLength={80}
             autoFocus
             placeholder="Alex’s Möbius"
+            disabled={submitting}
             onChange={event => onLabel(event.target.value)}
           />
         </label>
@@ -424,25 +431,26 @@ function OutboundAccess({
             rows={1}
             spellCheck={false}
             placeholder="Paste their curl … | sh command"
+            disabled={submitting}
             onChange={event => onCommand(event.target.value)}
           />
         </label>
       </div>}
       {agentSupported ? <label className="cn-agent-choice">
-        <input type="checkbox" checked={agent} onChange={event => onAgent(event.target.checked)}/>
+        <input type="checkbox" checked={agent} disabled={submitting} onChange={event => onAgent(event.target.checked)}/>
         <span>Full access
           <small>It can also use this Möbius the way your chats’ agent does, with owner-level authority.</small>
         </span>
       </label> : null}
       {byHandle ? <div className="cn-form-footer">
         <p className="cn-share-warning">They get full command access once they accept, until you revoke it.</p>
-        <button className="cn-btn" onClick={onSendOffer} disabled={paused || pending.includes('send-offer') || !handleReady}>
-          {pending.includes('send-offer') ? 'Sending…' : 'Send offer'}
+        <button className="cn-btn" onClick={onSendOffer} disabled={paused || submitting || !handleReady}>
+          {sending ? 'Sending…' : 'Send offer'}
         </button>
       </div> : <div className="cn-form-footer">
         <p className="cn-share-warning">Full command access until you revoke it.</p>
-        <button className="cn-btn" onClick={onGrant} disabled={stale || pending.includes('grant-access') || !label.trim() || !command.trim()}>
-          {pending.includes('grant-access') ? 'Connecting…' : 'Grant access'}
+        <button className="cn-btn" onClick={onGrant} disabled={stale || submitting || !label.trim() || !command.trim()}>
+          {connecting ? 'Connecting…' : 'Grant access'}
         </button>
       </div>}
     </div> : null}
@@ -1126,14 +1134,20 @@ export default function App({ appId, token }) {
     await outbound.reload()
   }, 'Couldn’t change full access.')
 
-  // Say only what the shown list confirms: a list kept from an older refresh,
-  // or one superseded by a later change, can't prove the reconnect worked.
+  // Say only what a list read after the reconnect shows. A list kept from an
+  // older refresh, a superseded refresh whose newer one hasn't landed, or a
+  // local change since can't prove what happened, so it stays unconfirmed.
   useEffect(() => {
     if (!reconnectCheck) return
     setReconnectCheck(null)
+    const { label, before } = reconnectCheck
+    // The list shows a read's own items only until a local change; a read
+    // committed after the reconnect's refresh began has items other than `before`.
+    const observed = outbound.status === 'ready'
+      && outbound.items === outbound.data?.connections
+      && outbound.items !== before.items
     const now = outbound.items.find(item => item.id === reconnectCheck.id)
-    const { label } = reconnectCheck
-    if (outbound.status !== 'ready') {
+    if (!observed) {
       setRevokeNotice(`Couldn’t confirm that ${label} reconnected. Its status shows here once the list refreshes.`)
     } else if (!now) {
       setRevokeNotice(`${label} is no longer listed, so it wasn’t reconnected.`)
@@ -1236,10 +1250,17 @@ export default function App({ appId, token }) {
       setReconnectSupported(false)
       throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
     }
-    // The sequenced list stays the only source of what's shown; the check
-    // below reads it once this refresh (or a newer change) has landed.
+    // The sequenced list stays the only source of what's shown. Mark the list
+    // as it stands when the refresh begins (this no-op change also drops any
+    // older read still out), so the check below can tell a read made after
+    // the reconnect from one made before it.
+    const before = {}
+    outbound.update(items => {
+      before.items = items
+      return items
+    })
     await outbound.reload()
-    setReconnectCheck({ id: connection.id, label: connection.label })
+    setReconnectCheck({ id: connection.id, label: connection.label, before })
   }, `Couldn’t reconnect ${connection.label}.`)
 
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {

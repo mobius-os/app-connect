@@ -422,6 +422,15 @@ function heldOutbound(connections, write) {
   return { gate, answer }
 }
 
+// Wait, within a bound, until a held read is waiting to be released.
+async function heldRead(page, gate) {
+  const deadline = Date.now() + 5000
+  while (!gate.release) {
+    if (Date.now() > deadline) throw new Error('No outbound read was held.')
+    await page.waitForTimeout(20)
+  }
+}
+
 test('a delayed reconnect read never brings back a machine removed meanwhile', async () => {
   const connections = [
     { id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' },
@@ -445,7 +454,7 @@ test('a delayed reconnect read never brings back a machine removed meanwhile', a
     await page.waitForFunction(() => document.body.textContent.includes('Reconnecting…'))
     // Removal of the machine being reconnected waits for the reconnect.
     assert.equal(await laptop.getByRole('button', { name: 'Remove access' }).isDisabled(), true)
-    while (!gate.release) await page.waitForTimeout(20)
+    await heldRead(page, gate)
 
     // Another machine is removed while the reconnect's read is still out.
     const desktop = page.locator('article', { hasText: 'Desktop' })
@@ -471,7 +480,7 @@ test('a reconnect whose machine was removed elsewhere says so and does not show 
   const { browser, page } = await open(script, answer)
   try {
     await page.getByRole('button', { name: 'Reconnect' }).click()
-    while (!gate.release) await page.waitForTimeout(20)
+    await heldRead(page, gate)
     // Removed from another device before the delayed read is answered.
     connections.splice(0, 1)
     gate.release()
@@ -497,5 +506,123 @@ test('a reconnect whose refresh fails does not claim it worked', async () => {
     await page.getByRole('button', { name: 'Reconnect' }).click()
     await page.getByText('Couldn’t confirm that Laptop reconnected. Its status shows here once the list refreshes.').waitFor()
     assert.equal(await page.getByText('Service running', { exact: true }).count(), 0)
+  } finally { await browser.close() }
+})
+
+test('a reconnect whose refresh was superseded says it is unconfirmed, not still stopped', async () => {
+  const connections = [
+    { id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' },
+    { id: 'o_2', label: 'Desktop', target: 'b.example.test', online: true, status: 'active' },
+  ]
+  // Once the reconnect is answered, every outbound read waits until released
+  // and answers the list as it is then.
+  const held = []
+  let holding = false
+  const { browser, page } = await open(script, async request => {
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') {
+      if (holding) await new Promise(resolve => held.push(resolve))
+      return { body: { connections: connections.map(item => ({ ...item })), agent_access: true } }
+    }
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      connections[0] = { ...connections[0], online: true, status: 'active' }
+      holding = true
+      return { body: { ok: true } }
+    }
+    if (request.method === 'DELETE' && request.path === '/api/connect/outbound/o_2') {
+      connections.splice(1, 1)
+      return { body: { ok: true } }
+    }
+  })
+  const heldReads = async count => {
+    const deadline = Date.now() + 5000
+    while (held.length < count) {
+      if (Date.now() > deadline) throw new Error(`Expected ${count} held outbound reads.`)
+      await page.waitForTimeout(20)
+    }
+  }
+  try {
+    await page.locator('article', { hasText: 'Laptop' }).getByRole('button', { name: 'Reconnect' }).click()
+    await heldReads(1)
+    // Revoking another machine supersedes the reconnect's refresh, and its
+    // own refresh is still out when the reconnect's read is answered.
+    const desktop = page.locator('article', { hasText: 'Desktop' })
+    await desktop.getByRole('button', { name: 'Revoke access' }).click()
+    await desktop.getByRole('button', { name: 'Confirm revoke' }).click()
+    await page.getByText('Desktop', { exact: true }).waitFor({ state: 'detached' })
+    await heldReads(2)
+    held.shift()()
+    await page.getByText('Couldn’t confirm that Laptop reconnected. Its status shows here once the list refreshes.').waitFor()
+    assert.equal(await page.getByText(/still shows as stopped/).count(), 0)
+
+    holding = false
+    while (held.length) held.shift()()
+    await page.getByText('Service running', { exact: true }).waitFor()
+    assert.equal(await page.getByText('Desktop', { exact: true }).count(), 0)
+  } finally { await browser.close() }
+})
+
+// A send or grant whose answer is held, until `release()`.
+function heldWrite(state, path) {
+  let release
+  const answered = new Promise(resolve => { release = resolve })
+  const answer = server(state, async request => {
+    if (request.method !== 'POST' || request.path !== path) return undefined
+    await answered
+    if (path === '/api/connect/offers') {
+      state.offers.sent = [sentView('co_s', 'kim')]
+      return { body: sentView('co_s', 'kim') }
+    }
+    state.connections = [{ id: 'o_k', label: 'Kim', target: 'kim.example.test', online: true, status: 'active' }]
+    return { body: { id: 'o_k' } }
+  })
+  return { answer, release: () => release() }
+}
+
+async function draftLocked(page) {
+  const form = page.locator('.cn-access-form')
+  const controls = [
+    page.getByRole('button', { name: 'Cancel' }),
+    form.getByRole('button', { name: 'By @handle' }),
+    form.getByRole('button', { name: 'Paste command' }),
+    form.getByRole('checkbox', { name: /Full access/ }),
+    ...await form.locator('input:not([type=checkbox]), textarea').all(),
+  ]
+  for (const control of controls) assert.equal(await control.isDisabled(), true)
+}
+
+test('an offer being sent keeps its draft: no edits, cancel or other grant until it is answered', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { answer, release } = heldWrite(state, '/api/connect/offers')
+  const { browser, page, count } = await open(script, answer)
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('kim')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByRole('button', { name: 'Sending…' }).waitFor()
+    await draftLocked(page)
+    release()
+    await page.getByText(/Offer sent to @kim/).waitFor()
+    assert.equal(await page.locator('.cn-access-form').count(), 0)
+    assert.equal(count('POST', '/api/connect/outbound'), 0)
+  } finally { await browser.close() }
+})
+
+test('a pasted grant being connected keeps its draft until it is answered', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { answer, release } = heldWrite(state, '/api/connect/outbound')
+  const { browser, page, count } = await open(script, answer)
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByRole('button', { name: 'Paste command' }).click()
+    await page.getByLabel('Name').fill('Kim')
+    await page.getByLabel('Connect command').fill('curl https://kim.example.test | sh')
+    await page.getByRole('button', { name: 'Grant access' }).last().click()
+    await page.getByRole('button', { name: 'Connecting…' }).waitFor()
+    await draftLocked(page)
+    release()
+    await page.getByText('Kim', { exact: true }).waitFor()
+    assert.equal(await page.locator('.cn-access-form').count(), 0)
+    assert.equal(count('POST', '/api/connect/offers'), 0)
   } finally { await browser.close() }
 })

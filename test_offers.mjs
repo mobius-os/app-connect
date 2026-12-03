@@ -23,9 +23,10 @@ function server(state, write = () => undefined) {
   return request => {
     if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: state.hosts || [] } }
     if (request.method === 'GET' && request.path === '/api/connect/outbound') {
-      // `outboundGate` holds the machines list back; `outboundDown` fails it.
+      // `outboundGate` holds the machines list back; `outboundDown` fails it;
+      // `agentAccess: false` stops offering full access.
       return Promise.resolve(state.outboundGate).then(() => state.outboundDown
-        || { body: { connections: state.connections || [], agent_access: true } })
+        || { body: { connections: state.connections || [], agent_access: state.agentAccess ?? true } })
     }
     if (request.method === 'GET' && request.path === '/api/connect/offers') {
       if (state.offersDown) return { status: 503 }
@@ -741,6 +742,125 @@ for (const [failure, answer] of [['stale', { status: 503 }], ['failed', { status
       assert.equal(count('DELETE', '/api/connect/outbound/o2'), 0)
       assert.equal(await page.getByText('@bob', { exact: true }).count(), 0)
       assert.equal(await page.getByText(/revoke[^.]*below/i).count(), 0)
+    } finally { await browser.close() }
+  })
+}
+
+// One readiness rule gates both grant buttons and their handlers. A grant is
+// sent only as the form shows it: full access is never sent hidden nor dropped,
+// and every request here is answered by the inert mock above.
+async function refreshLists(page) {
+  await page.getByRole('tab', { name: /Shared Möbius/ }).click()
+  await page.getByRole('tab', { name: 'Machines' }).click()
+}
+const NO_FULL_ACCESS = 'This Möbius isn’t offering full access right now, so this grant is paused. Uncheck Full access to grant without it, or wait until it’s offered again.'
+
+test('an offer with full access waits while that option is withdrawn, and sends only once it shows again', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { browser, page, requests, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') return { body: sentView('co_30', 'bob', 'pending', true) }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('@bob')
+    const full = page.getByRole('checkbox', { name: /Full access/ })
+    await full.check()
+    const send = page.getByRole('button', { name: 'Send offer' })
+    assert.equal(await send.isDisabled(), false)
+
+    state.agentAccess = false
+    await refreshLists(page)
+    await page.getByText(NO_FULL_ACCESS).waitFor()
+    // The choice stays on screen, still checked, and nothing can send it.
+    assert.equal(await full.isVisible(), true)
+    assert.equal(await full.isChecked(), true)
+    assert.equal(await send.isDisabled(), true)
+    await send.click({ force: true })
+    assert.equal(count('POST', '/api/connect/offers'), 0)
+
+    state.agentAccess = true
+    await refreshLists(page)
+    await page.getByText(NO_FULL_ACCESS).waitFor({ state: 'detached' })
+    assert.equal(await full.isChecked(), true)
+    assert.equal(await send.isDisabled(), false)
+    assert.equal(count('POST', '/api/connect/offers'), 0)
+    await send.click()
+    await page.getByText(/Offer sent to @bob/).waitFor()
+    const post = requests.find(item => item.method === 'POST' && item.path === '/api/connect/offers')
+    assert.deepEqual(post.body, { handle: '@bob', agent: true })
+  } finally { await browser.close() }
+})
+
+test('a pasted grant with withdrawn full access goes without it only after it is visibly unchecked', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { browser, page, requests, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound') return { body: { id: 'o_k' } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByRole('button', { name: 'Paste command' }).click()
+    await page.getByLabel('Name').fill('Kim')
+    await page.getByLabel('Connect command').fill('curl https://kim.example.test | sh')
+    const full = page.getByRole('checkbox', { name: /Full access/ })
+    await full.check()
+    const grant = page.locator('.cn-access-form').getByRole('button', { name: 'Grant access' })
+
+    state.agentAccess = false
+    await refreshLists(page)
+    await page.getByText(NO_FULL_ACCESS).waitFor()
+    assert.equal(await grant.isDisabled(), true)
+    await grant.click({ force: true })
+    assert.equal(count('POST', '/api/connect/outbound'), 0)
+
+    // Unchecking is the visible choice to go without; it can't be checked back.
+    await full.click()
+    await page.getByText(NO_FULL_ACCESS).waitFor({ state: 'detached' })
+    assert.equal(await full.count(), 0)
+    assert.equal(await grant.isDisabled(), false)
+    await grant.click()
+    await page.locator('.cn-access-form').waitFor({ state: 'detached' })
+    const post = requests.find(item => item.method === 'POST' && item.path === '/api/connect/outbound')
+    assert.deepEqual(post.body, { label: 'Kim', command: 'curl https://kim.example.test | sh', agent: false })
+  } finally { await browser.close() }
+})
+
+for (const mode of ['handle', 'command']) {
+  test(`an open ${mode} grant fails closed while the machines list is down, and keeps its visible draft`, async () => {
+    // A waiting offer keeps the section, and so the open form, on screen.
+    const state = { offers: { sent: [sentView('co_31', 'ana')], received: [] }, connections: [] }
+    const { browser, page, count } = await open(script, server(state))
+    try {
+      await page.getByText('Waiting for @ana to accept in their Connect.').waitFor()
+      await page.getByRole('button', { name: 'Grant access' }).click()
+      const form = page.locator('.cn-access-form')
+      if (mode === 'handle') {
+        await page.getByLabel('Their Möbius @handle').fill('@bob')
+      } else {
+        await page.getByRole('button', { name: 'Paste command' }).click()
+        await page.getByLabel('Name').fill('Kim')
+        await page.getByLabel('Connect command').fill('curl https://kim.example.test | sh')
+      }
+      const full = page.getByRole('checkbox', { name: /Full access/ })
+      await full.check()
+      const submit = form.getByRole('button', { name: mode === 'handle' ? 'Send offer' : 'Grant access' })
+      assert.equal(await submit.isDisabled(), false)
+
+      state.outboundDown = { status: 409, body: { detail: 'Shared access is unavailable.', code: 'outbound_unavailable' } }
+      await refreshLists(page)
+      await page.getByText(UNLOADED).waitFor()
+      assert.equal(await submit.isDisabled(), true)
+      await submit.click({ force: true })
+      // Withdrawing stays independent of the machines list.
+      assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), false)
+
+      state.outboundDown = undefined
+      await refreshLists(page)
+      await page.getByText(UNLOADED).waitFor({ state: 'detached' })
+      // Ready again, the draft shows as it will be sent; nothing went out by itself.
+      assert.equal(await full.isChecked(), true)
+      assert.equal(await submit.isDisabled(), false)
+      assert.equal(count('POST', '/api/connect/offers'), 0)
+      assert.equal(count('POST', '/api/connect/outbound'), 0)
     } finally { await browser.close() }
   })
 }

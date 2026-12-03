@@ -367,6 +367,23 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
   </section>
 }
 
+// Whether a grant may go out from `via` ('handle' or 'command'). Each submit
+// button and its handler use this one rule, so a grant is sent only as the
+// form shows it: from the mode on screen, with every list it reads loaded,
+// nothing else in flight, and full access only while its option is offered.
+// A full-access choice the platform stops offering blocks the grant rather
+// than being sent hidden or dropped; the owner unchecks it to go without.
+function grantReady({
+  via, byHandle, connectionsShown, stale, offersPaused, pending = [], handle = '', label = '', command = '', agent, agentSupported,
+}) {
+  if (via !== (byHandle ? 'handle' : 'command')) return false
+  if (!connectionsShown || stale) return false
+  if (pending.includes('send-offer') || pending.includes('grant-access')) return false
+  if (agent && !agentSupported) return false
+  if (via === 'handle') return !offersPaused && /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
+  return Boolean(label.trim() && command.trim())
+}
+
 function OutboundAccess({
   connections, connectionsShown = true, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
   onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
@@ -379,11 +396,14 @@ function OutboundAccess({
   const sending = pending.includes('send-offer')
   const connecting = pending.includes('grant-access')
   const submitting = sending || connecting
-  const handleReady = /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
   // Sending reads both lists, so either not freshly loaded pauses it. A
   // withdraw only cancels one listed offer, so only the offer list pauses it;
   // the machines list loading, stale or failed never hides or blocks offers.
-  const paused = stale || offersPaused
+  const ready = grantReady({
+    via: byHandle ? 'handle' : 'command', byHandle, connectionsShown, stale, offersPaused, pending, handle, label, command, agent, agentSupported,
+  })
+  // Full access chosen but no longer offered stays visible so it can be unchecked.
+  const agentWithdrawn = agent && !agentSupported
   // Granting needs the machines list it adds to.
   const grantBlocked = stale || !connectionsShown
   return <section className="cn-section" aria-labelledby="cn-access-title">
@@ -444,20 +464,21 @@ function OutboundAccess({
           />
         </label>
       </div>}
-      {agentSupported ? <label className="cn-agent-choice">
-        <input type="checkbox" checked={agent} disabled={submitting} onChange={event => onAgent(event.target.checked)}/>
+      {agentSupported || agent ? <label className="cn-agent-choice">
+        <input type="checkbox" checked={agent} disabled={submitting} onChange={event => onAgent(event.target.checked && agentSupported)}/>
         <span>Full access
           <small>It can also use this Möbius the way your chats’ agent does, with owner-level authority.</small>
         </span>
       </label> : null}
+      {agentWithdrawn ? <p className="cn-browser-note" role="status">This Möbius isn’t offering full access right now, so this grant is paused. Uncheck Full access to grant without it, or wait until it’s offered again.</p> : null}
       {byHandle ? <div className="cn-form-footer">
         <p className="cn-share-warning">They get full command access once they accept, until you revoke it.</p>
-        <button className="cn-btn" onClick={onSendOffer} disabled={paused || submitting || !handleReady}>
+        <button className="cn-btn" onClick={onSendOffer} disabled={!ready}>
           {sending ? 'Sending…' : 'Send offer'}
         </button>
       </div> : <div className="cn-form-footer">
         <p className="cn-share-warning">Full command access until you revoke it.</p>
-        <button className="cn-btn" onClick={onGrant} disabled={stale || submitting || !label.trim() || !command.trim()}>
+        <button className="cn-btn" onClick={onGrant} disabled={!ready}>
           {connecting ? 'Connecting…' : 'Grant access'}
         </button>
       </div>}
@@ -1132,7 +1153,22 @@ export default function App({ appId, token }) {
     setAccessHandle('')
   }
 
-  const grantOutboundAccess = () => action.run('grant-access', async () => {
+  // The handlers check the same rule as the buttons, against this render's
+  // draft, so nothing hidden or changed since it showed is ever sent.
+  const grantDraft = {
+    byHandle: offersSupported && grantMode === 'handle',
+    connectionsShown: outboundShown,
+    stale: outboundStale,
+    offersPaused: offers.status !== 'ready',
+    pending: action.pending,
+    handle: accessHandle,
+    label: accessLabel,
+    command: accessCommand,
+    agent: accessAgent,
+    agentSupported: outbound.data?.agent_access === true,
+  }
+
+  const grantOutboundAccess = () => grantReady({ ...grantDraft, via: 'command' }) && action.run('grant-access', async () => {
     const response = await fetch('/api/connect/outbound', {
       method: 'POST',
       headers: headers({ 'Content-Type': 'application/json' }),
@@ -1191,7 +1227,7 @@ export default function App({ appId, token }) {
     return new ServerError(reason ? `${message} Möbius said: ${reason}` : message)
   }
 
-  const sendAccessOffer = () => action.run('send-offer', async () => {
+  const sendAccessOffer = () => grantReady({ ...grantDraft, via: 'handle' }) && action.run('send-offer', async () => {
     const who = `@${accessHandle.trim().replace(/^@/, '')}`
     const response = await fetch('/api/connect/offers', {
       method: 'POST',
@@ -1438,7 +1474,7 @@ export default function App({ appId, token }) {
         label={accessLabel}
         command={accessCommand}
         agent={accessAgent}
-        agentSupported={outbound.data?.agent_access === true}
+        agentSupported={grantDraft.agentSupported}
         pending={action.pending}
         confirmingId={confirmation?.kind === 'revoke' ? confirmation.id : null}
         onOpen={() => setSharingOpen(true)}

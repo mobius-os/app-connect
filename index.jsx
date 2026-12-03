@@ -364,7 +364,7 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
 }
 
 function OutboundAccess({
-  connections, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
+  connections, connectionsShown = true, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
   onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
   handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false,
   onMode, onHandle, onSendOffer, onWithdrawOffer,
@@ -376,15 +376,19 @@ function OutboundAccess({
   const connecting = pending.includes('grant-access')
   const submitting = sending || connecting
   const handleReady = /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
-  // Offer actions read both lists, so either not freshly loaded pauses them.
+  // Sending reads both lists, so either not freshly loaded pauses it. A
+  // withdraw only cancels one listed offer, so only the offer list pauses it;
+  // the machines list loading, stale or failed never hides or blocks offers.
   const paused = stale || offersPaused
+  // Granting needs the machines list it adds to.
+  const grantBlocked = stale || !connectionsShown
   return <section className="cn-section" aria-labelledby="cn-access-title">
     <div className="cn-section-head">
       <div className="cn-section-heading">
         <h2 className="cn-secttitle" id="cn-access-title">Can control this Möbius</h2>
-        <span className="cn-count">{connections.length}</span>
+        {connectionsShown ? <span className="cn-count">{connections.length}</span> : null}
       </div>
-      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={open ? submitting : stale}>
+      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={open ? submitting : grantBlocked}>
         {open ? 'Cancel' : <><Plus size={16}/>Grant access</>}
       </button>
     </div>
@@ -477,7 +481,7 @@ function OutboundAccess({
             </span>
           </div>
           <div className="cn-outbound-actions">
-            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={paused || pending.includes(`withdraw:${offer.id}`)}>
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={offersPaused || pending.includes(`withdraw:${offer.id}`)}>
               {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
             </button>
           </div>
@@ -537,7 +541,7 @@ function OutboundAccess({
           </div>
         </article>
       })}
-    </div> : sentOffers.length ? null : <div className="cn-empty-row">No machines have access.</div>}
+    </div> : sentOffers.length || !connectionsShown ? null : <div className="cn-empty-row">No machines have access.</div>}
   </section>
 }
 
@@ -902,6 +906,10 @@ export default function App({ appId, token }) {
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
+  const outboundShown = outbound.status === 'ready' || outboundStale
+  // Sent offers come from the offers list alone, so they show (and can be
+  // withdrawn) whatever state the machines list is in.
+  const sentOffers = offersShown ? offers.data?.sent || [] : []
 
   const selectTab = tab => {
     if (tab === activeTab) return
@@ -1214,7 +1222,11 @@ export default function App({ appId, token }) {
     // Null for a missing route; a 404 with the platform's own reason means it's already gone.
     const refusal = answered && !response.ok ? await missingRoute(response) : undefined
     if (refusal && response.status !== 404) throw refusal
-    await Promise.all([offers.reload(), outbound.reload()])
+    // Only the offers list decides what's shown here. The machines list is
+    // refreshed too, since an accepted offer appears there, but never awaited:
+    // a slow or failing machines list must not hold the withdraw's answer.
+    outbound.reload()
+    await offers.reload()
     if (refusal === null) throw new ServerError('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.')
     if (!answered) {
       throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, revoke their access below once the list refreshes.`)
@@ -1412,8 +1424,9 @@ export default function App({ appId, token }) {
         </div> : <div className="cn-empty-row">No machines added.</div>}
       </section> : null}
 
-      {outbound.status === 'ready' || outboundStale ? <OutboundAccess
+      {outboundShown || sentOffers.length || revokeNotice ? <OutboundAccess
         connections={outbound.items}
+        connectionsShown={outboundShown}
         stale={outboundStale}
         revokeNotice={revokeNotice}
         open={sharingOpen}
@@ -1438,7 +1451,7 @@ export default function App({ appId, token }) {
         handleSupported={offersSupported}
         mode={grantMode}
         handle={accessHandle}
-        sentOffers={offersShown ? offers.data?.sent || [] : []}
+        sentOffers={sentOffers}
         offersPaused={offers.status !== 'ready'}
         onMode={setGrantMode}
         onHandle={setAccessHandle}

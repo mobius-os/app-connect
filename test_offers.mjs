@@ -22,7 +22,11 @@ const MISSING_ROUTE = { status: 404, body: { detail: 'Not Found' } }
 function server(state, write = () => undefined) {
   return request => {
     if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: state.hosts || [] } }
-    if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections: state.connections || [], agent_access: true } }
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') {
+      // `outboundGate` holds the machines list back; `outboundDown` fails it.
+      return Promise.resolve(state.outboundGate).then(() => state.outboundDown
+        || { body: { connections: state.connections || [], agent_access: true } })
+    }
     if (request.method === 'GET' && request.path === '/api/connect/offers') {
       if (state.offersDown) return { status: 503 }
       return state.offers ? { body: state.offers } : { status: 404 }
@@ -659,3 +663,74 @@ test('a pasted grant being connected keeps its draft until it is answered', asyn
     assert.equal(count('POST', '/api/connect/offers'), 0)
   } finally { await browser.close() }
 })
+
+// Withdrawing a sent offer needs only the offers list and its own action, so
+// the machines list loading, stale or failed never hides or blocks it. It
+// still never claims an accepted access ended: only Revoke removes that.
+const WITHDRAWN = 'The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.'
+
+test('a sent offer shows and withdraws before the machines list first loads', async () => {
+  let release
+  const state = {
+    offers: { sent: [sentView('co_20', 'bob')], received: [] },
+    outboundGate: new Promise(resolve => { release = resolve }),
+    connections: [{ id: 'o1', label: 'Ana’s laptop', target: 'ana.example.test', online: true, status: 'active', agent: false }],
+  }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_20') {
+      state.offers.sent = []
+      return { body: { ok: true } }
+    }
+  }))
+  try {
+    await page.getByText('Waiting for @bob to accept in their Connect.').waitFor()
+    // Nothing about machines is claimed, and granting waits for that list.
+    assert.equal(await page.getByText('No machines have access.').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Grant access' }).isDisabled(), true)
+    const withdraw = page.getByRole('button', { name: 'Withdraw' })
+    assert.equal(await withdraw.isDisabled(), false)
+    await withdraw.click()
+    await page.getByText(WITHDRAWN).waitFor()
+    assert.equal(count('DELETE', '/api/connect/offers/sent/co_20'), 1)
+    assert.equal(count('DELETE', '/api/connect/outbound/o1'), 0)
+
+    release()
+    await page.getByText('Ana’s laptop').waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Revoke access' }).isDisabled(), false)
+  } finally { release(); await browser.close() }
+})
+
+for (const [failure, answer] of [['stale', { status: 503 }], ['failed', { status: 409, body: { detail: 'Shared access is unavailable.', code: 'outbound_unavailable' } }]]) {
+  test(`a sent offer stays and withdraws when the machines list later goes ${failure}`, async () => {
+    const state = {
+      offers: { sent: [sentView('co_21', 'bob', 'pending', true)], received: [] },
+      connections: [{ id: 'o2', label: 'Ana’s laptop', target: 'ana.example.test', online: true, status: 'active', agent: false }],
+    }
+    const { browser, page, count } = await open(script, server(state, request => {
+      if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_21') {
+        state.offers.sent = []
+        return { body: { ok: true } }
+      }
+    }))
+    try {
+      await page.getByText('Ana’s laptop').waitFor()
+      await page.getByText('Waiting for @bob to accept in their Connect · Full access.').waitFor()
+      state.outboundDown = answer
+      // The next poll (or the withdraw's own refresh) fails the machines list.
+      if (failure === 'stale') {
+        await page.getByText(/Showing the last successful list|Shared access/).first().waitFor({ timeout: 12000 })
+        await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Revoke access')?.disabled === true, null, { timeout: 12000 })
+      } else {
+        await page.getByText('Ana’s laptop').waitFor({ state: 'detached', timeout: 12000 })
+      }
+      await page.getByText('Waiting for @bob to accept in their Connect · Full access.').waitFor()
+      const withdraw = page.getByRole('button', { name: 'Withdraw' })
+      assert.equal(await withdraw.isDisabled(), false)
+      await withdraw.click()
+      await page.getByText(WITHDRAWN).waitFor()
+      assert.equal(count('DELETE', '/api/connect/offers/sent/co_21'), 1)
+      assert.equal(count('DELETE', '/api/connect/outbound/o2'), 0)
+      assert.equal(await page.getByText('@bob', { exact: true }).count(), 0)
+    } finally { await browser.close() }
+  })
+}

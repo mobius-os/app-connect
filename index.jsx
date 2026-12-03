@@ -930,27 +930,37 @@ export default function App({ appId, token }) {
   // the option, paused until the list loads.
   const offers = usePolledList('/api/connect/offers', 'received', 'Access offers', headers, { poll: onMachines })
   const offersSupported = offers.status !== 'unsupported'
-  const offersShown = offers.status === 'ready' || offers.status === 'stale'
+  // The endpoint has two independent lists. A response with only `received`
+  // is not an authoritative empty `sent` list (nor safe to render as one).
+  const offersShapeValid = Array.isArray(offers.data?.received) && Array.isArray(offers.data?.sent)
+  const offersReady = offers.status === 'ready' && offersShapeValid
+  const lastValidOffers = useRef(null)
+  if (offersShapeValid) lastValidOffers.current = offers.data
+  const offersData = offersShapeValid ? offers.data : lastValidOffers.current
+  const offersShown = (offers.status === 'ready' || offers.status === 'stale') && Boolean(offersData)
+  const receivedOffers = offersShown ? (offersShapeValid ? offers.items : offersData.received) : []
   // An offer answer the offers list may not show yet. Sending or answering an
   // offer again waits for a read made after it, so nothing goes out twice;
   // withdrawing stays independent. See settleOffers.
   const [offersCheck, setOffersCheck] = useState(null)
   const [withdrawChecks, setWithdrawChecks] = useState({})
-  const offersSettling = Boolean(offersCheck) && offers.items === offersCheck.items
-  const settlingWithdrawIds = Object.keys(withdrawChecks).filter(id => withdrawChecks[id] === offers.items)
+  const awaitingOfferRead = check => !offersReady || check.items === offers.items || check.data === offers.data
+  const offersSettling = Boolean(offersCheck) && awaitingOfferRead(offersCheck)
+  const settlingWithdrawIds = Object.keys(withdrawChecks).filter(id => awaitingOfferRead(withdrawChecks[id]))
   useEffect(() => {
+    if (!offersReady) return
     setWithdrawChecks(current => {
-      const live = Object.fromEntries(Object.entries(current).filter(([, items]) => items === offers.items))
+      const live = Object.fromEntries(Object.entries(current).filter(([, check]) => check.items === offers.items || check.data === offers.data))
       return Object.keys(live).length === Object.keys(current).length ? current : live
     })
-  }, [offers.items])
+  }, [offers.items, offers.data, offersReady])
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
   const outboundShown = outbound.status === 'ready' || outboundStale
   // Sent offers come from the offers list alone, so they show (and can be
   // withdrawn) whatever state the machines list is in.
-  const sentOffers = offersShown ? offers.data?.sent || [] : []
+  const sentOffers = offersShown ? offersData.sent : []
 
   const selectTab = tab => {
     if (tab === activeTab) return
@@ -1174,7 +1184,7 @@ export default function App({ appId, token }) {
     byHandle: offersSupported && grantMode === 'handle',
     connectionsShown: outboundShown,
     stale: outboundStale,
-    offersPaused: offers.status !== 'ready' || offersSettling,
+    offersPaused: !offersReady || offersSettling,
     pending: action.pending,
     handle: accessHandle,
     label: accessLabel,
@@ -1246,10 +1256,13 @@ export default function App({ appId, token }) {
   // refresh on their own and never hold it. The local change (a no-op unless
   // given) drops older offer reads still out and marks the list as it stood,
   // so offersSettling holds until a read made after this answer lands.
-  const settleOffers = (change = items => items) => {
-    const before = {}
+  const settleOffers = (change = items => items, withdrawnId = null) => {
+    const before = { data: offers.data }
     offers.update(items => (before.items = change(items)))
     setOffersCheck(before)
+    // Bind this offer to the revision made at settlement, not to the list
+    // visible when its DELETE began. An intervening poll may have replaced it.
+    if (withdrawnId) setWithdrawChecks(current => ({ ...current, [withdrawnId]: before }))
     offers.reload()
   }
 
@@ -1294,8 +1307,7 @@ export default function App({ appId, token }) {
     // refreshed too, since an accepted offer appears there, but never awaited:
     // a slow or failing machines list must not hold the withdraw's answer.
     outbound.reload()
-    setWithdrawChecks(current => ({ ...current, [offer.id]: offers.items }))
-    settleOffers()
+    settleOffers(items => items, offer.id)
     if (refusal === null) throw new ServerError('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.')
     if (!answered) {
       throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE} once that list loads.`)
@@ -1392,6 +1404,9 @@ export default function App({ appId, token }) {
           <strong>{list.notice.title}</strong>
           {list.notice.message}{list.status === 'stale' ? ' Showing the last successful list; remote actions are paused until it refreshes.' : ''}
         </div>)}
+        {offers.status === 'ready' && !offersShapeValid ? <div className="cn-message cn-notice" role="status">
+          Access offers returned an incomplete list. Showing the last valid offers, if available; offer changes are paused until it refreshes.
+        </div> : null}
       </div>
 
       {hosts.status === 'loading' ? <div className="cn-loading" role="status">Loading Connect…</div> : null}
@@ -1402,13 +1417,13 @@ export default function App({ appId, token }) {
       </div>
       <div className="cn-tab-panel" id="cn-panel-machines" role="tabpanel" aria-labelledby="cn-tab-machines" hidden={!onMachines}>
       <ReceivedOffers
-        offers={offersShown ? offers.items : []}
+        offers={receivedOffers}
         pending={action.pending}
-        stale={offers.status === 'stale' || offersSettling}
+        stale={!offersReady || offersSettling}
         onAccept={acceptAccessOffer}
         onDecline={declineAccessOffer}
       />
-      {hosts.status === 'ready' || machinesStale ? <section className={`cn-section${offersShown && offers.items.length ? '' : ' cn-section-first'}`} aria-labelledby="cn-machines">
+      {hosts.status === 'ready' || machinesStale ? <section className={`cn-section${receivedOffers.length ? '' : ' cn-section-first'}`} aria-labelledby="cn-machines">
         <div className="cn-section-head">
           <div className="cn-section-heading">
             <h2 className="cn-secttitle" id="cn-machines">Machines you control</h2>
@@ -1529,7 +1544,7 @@ export default function App({ appId, token }) {
         mode={grantMode}
         handle={accessHandle}
         sentOffers={sentOffers}
-        offersPaused={offers.status !== 'ready'}
+        offersPaused={!offersReady}
         offersSettling={offersSettling}
         settlingWithdrawIds={settlingWithdrawIds}
         onMode={setGrantMode}

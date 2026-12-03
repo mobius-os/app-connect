@@ -288,6 +288,87 @@ test('a withdrawn offer unlocks on DELETE but cannot be withdrawn twice before i
   } finally { await browser.close() }
 })
 
+test('withdraw guards the settlement revision across an intervening poll, bad reads, and recovery', async () => {
+  const state = { offers: { sent: [sentView('co_a', 'amy'), sentView('co_b', 'bob')], received: [] } }
+  const deletion = hold()
+  let badRead = null
+  const { browser, page, count } = await open(script, request => {
+    if (request.method === 'GET' && request.path === '/api/connect/offers' && badRead) return badRead
+    return server(state, async request => {
+      if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_a') {
+        await deletion.gate
+        return { body: { ok: true } }
+      }
+      if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_b') return { body: { ok: true } }
+    })(request)
+  })
+  const withdraw = who => page.locator('article', { hasText: `@${who}` }).getByRole('button', { name: 'Withdraw' })
+  const poll = async () => {
+    const before = count('GET', '/api/connect/offers')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await page.waitForTimeout(100) // allow the mocked route and React update to settle
+    assert.ok(count('GET', '/api/connect/offers') > before)
+  }
+  try {
+    await withdraw('amy').waitFor()
+    await withdraw('amy').click()
+    state.offers = { sent: [...state.offers.sent, sentView('co_c', 'charlie')], received: [] }
+    await poll() // a valid read while DELETE is still unanswered
+    await withdraw('charlie').waitFor() // prove the intervening revision rendered
+    const postSettlement = hold()
+    state.offersGate = postSettlement.gate
+    deletion.release()
+    await page.getByText('The offer to @amy is no longer waiting.', { exact: false }).waitFor()
+    assert.equal(await withdraw('amy').isDisabled(), true)
+    assert.equal(await withdraw('bob').isDisabled(), false)
+    await withdraw('bob').click()
+    await page.getByText('The offer to @bob is no longer waiting.', { exact: false }).waitFor()
+    assert.equal(await withdraw('amy').isDisabled(), true) // Bob's local revision is not a read
+    await withdraw('amy').click({ force: true })
+    assert.equal(count('DELETE', '/api/connect/offers/sent/co_a'), 1)
+
+    badRead = { status: 503 }
+    postSettlement.release()
+    await page.getByText('Access offers is unavailable').waitFor()
+    assert.equal(await withdraw('amy').isDisabled(), true)
+
+    for (const body of [{ received: [] }, { received: [], sent: {} }]) {
+      badRead = { body }
+      await poll()
+      await page.getByText('Access offers returned an incomplete list.', { exact: false }).waitFor()
+      assert.equal(await withdraw('amy').isDisabled(), true)
+    }
+    badRead = { body: { received: {}, sent: [] } }
+    await poll()
+    assert.equal(await withdraw('amy').count(), 0)
+    assert.equal(await page.getByText('Couldn’t load access offers').count(), 1)
+    badRead = null
+    state.offers = { sent: [sentView('co_a', 'amy'), sentView('co_b', 'bob')], received: [] }
+    await poll()
+    await page.waitForFunction(() => [...document.querySelectorAll('article')].some(article => article.textContent.includes('@amy') && !article.querySelector('button')?.disabled))
+    assert.equal(await withdraw('amy').isDisabled(), false)
+  } finally { deletion.release(); await browser.close() }
+})
+
+test('an initially incomplete offers list cannot make handle offers ready', async () => {
+  const state = { offers: { received: [] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') return { body: sentView('co_bad', 'bob') }
+  }))
+  try {
+    await page.getByText('Access offers returned an incomplete list.', { exact: false }).waitFor()
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('bob')
+    assert.equal(await sendButtonDisabled(page), true)
+    await page.getByRole('button', { name: 'Send offer' }).click({ force: true })
+    assert.equal(count('POST', '/api/connect/offers'), 0)
+    state.offers = { received: [], sent: [] }
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent === 'Send offer' && !button.disabled))
+    assert.equal(await sendButtonDisabled(page), false)
+  } finally { await browser.close() }
+})
+
 test('a sent offer whose answer was lost stays unknown, never matched by handle', async () => {
   // An older offer to the same handle is already waiting.
   const state = { offers: { sent: [sentView('co_old', 'cyd')], received: [] } }

@@ -13,7 +13,7 @@ import {
   appVisible,
   onAppVisibilityChange,
 } from './connect-state.mjs'
-import { ServerError, failureMessage, responseError, responseErrorData, serverError } from './connect-api.mjs'
+import { ServerError, failureMessage, loadConnectionList, responseError, responseErrorData, serverError } from './connect-api.mjs'
 import { CopyCommand, InlineActionConfirm, useAction, usePolledList } from './connect-ui.jsx'
 import BrowserAccessSection, { SharedWithMe, useSharedDirectory } from './BrowserAccessSection.jsx'
 
@@ -358,11 +358,13 @@ function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
 function OutboundAccess({
   connections, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
   onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
-  handleSupported = false, mode = 'command', handle = '', sentOffers = [],
+  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersStale = false,
   onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
   const byHandle = handleSupported && mode === 'handle'
   const handleReady = /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
+  // Offer actions read both lists, so either kept from an old refresh pauses them.
+  const offersPaused = stale || offersStale
   return <section className="cn-section" aria-labelledby="cn-access-title">
     <div className="cn-section-head">
       <div className="cn-section-heading">
@@ -426,7 +428,7 @@ function OutboundAccess({
       </label> : null}
       {byHandle ? <div className="cn-form-footer">
         <p className="cn-share-warning">They get full command access once they accept, until you revoke it.</p>
-        <button className="cn-btn" onClick={onSendOffer} disabled={stale || pending.includes('send-offer') || !handleReady}>
+        <button className="cn-btn" onClick={onSendOffer} disabled={offersPaused || pending.includes('send-offer') || !handleReady}>
           {pending.includes('send-offer') ? 'Sending…' : 'Send offer'}
         </button>
       </div> : <div className="cn-form-footer">
@@ -438,6 +440,7 @@ function OutboundAccess({
     </div> : null}
 
     {revokeNotice ? <p className="cn-browser-note" role="status">{revokeNotice}</p> : null}
+    {sentOffers.length && offersStale ? <p className="cn-browser-note" role="status">Showing the last offers that loaded. Offer changes are paused until they refresh.</p> : null}
     {sentOffers.length ? <div className="cn-list" aria-label="Access offers waiting to be accepted">
       {sentOffers.map(offer => <article className="cn-outbound" key={offer.id}>
         <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
@@ -452,7 +455,7 @@ function OutboundAccess({
           </span>
         </div>
         <div className="cn-outbound-actions">
-          <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={stale || pending.includes(`withdraw:${offer.id}`)}>
+          <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={offersPaused || pending.includes(`withdraw:${offer.id}`)}>
             {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
           </button>
         </div>
@@ -1110,53 +1113,124 @@ export default function App({ appId, token }) {
     await outbound.reload()
   }, 'Couldn’t change full access.')
 
+  // Read the lists again before saying what happened to an offer: a missing
+  // answer or a 404 alone can't tell withdrawn from accepted. A null list is
+  // one that couldn't be read now.
+  const readOfferLists = async () => {
+    const [offerList, accessList] = await Promise.all([
+      loadConnectionList('/api/connect/offers', 'received', 'Access offers', headers()),
+      loadConnectionList('/api/connect/outbound', 'connections', 'Shared access', headers()),
+    ])
+    await Promise.all([offers.reload(), outbound.reload()])
+    return {
+      sent: offerList.ready && Array.isArray(offerList.data?.sent) ? offerList.data.sent : null,
+      received: offerList.ready ? offerList.items : null,
+      connections: accessList.ready ? accessList.items : null,
+    }
+  }
+
+  // The framework's bare answer for a route this Möbius doesn't have.
+  const missingRoute = async response => {
+    const refusal = await serverError(response)
+    return response.status === 405 || (response.status === 404 && refusal.message === 'Not Found') ? null : refusal
+  }
+
   const sendAccessOffer = () => action.run('send-offer', async () => {
+    const handle = accessHandle.trim().replace(/^@/, '')
     const response = await fetch('/api/connect/offers', {
       method: 'POST',
       headers: headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ handle: accessHandle.trim(), agent: accessAgent }),
-    })
-    if (!response.ok) throw await serverError(response)
+    }).catch(() => null)
+    if (response && !response.ok && response.status < 500) {
+      const refusal = await missingRoute(response)
+      if (refusal) throw refusal
+      setGrantMode('command')
+      throw new ServerError('This Möbius can’t send offers by @handle yet. Paste their command instead, or update Möbius.')
+    }
+    if (!response?.ok) {
+      // A lost answer may still have sent it; only the refreshed list can say.
+      const fresh = await readOfferLists()
+      const listed = fresh.sent?.some(offer => offer.handle?.toLowerCase() === handle.toLowerCase() && offer.status !== 'expired')
+      if (!listed) throw new ServerError(`Couldn’t confirm whether the offer to @${handle} was sent. Check the offers listed below before sending it again.`)
+      closeSharing()
+      setRevokeNotice(`The offer to @${handle} is listed below, but its delivery wasn’t confirmed. Until they accept, you can withdraw it; after that, revoke their access instead.`)
+      return
+    }
     const sent = await response.json().catch(() => null)
     closeSharing()
     setRevokeNotice(response.status === 202
-      ? `Their Möbius didn’t confirm the offer. It may still arrive; withdraw it below if you change your mind.`
-      : `Offer sent to @${sent?.handle || accessHandle.trim().replace(/^@/, '')}. They’ll get access once they accept it in their Connect.`)
+      ? `Their Möbius didn’t confirm the offer yet. It may still arrive. Until they accept, you can withdraw it below; after that, revoke their access instead.`
+      : `Offer sent to @${sent?.handle || handle}. They’ll get access once they accept it in their Connect.`)
     await offers.reload()
   }, 'Couldn’t send the offer.')
 
+  // Withdrawing only cancels a waiting offer. It never revokes access the
+  // other person already accepted, so it never says they lost it.
   const withdrawAccessOffer = offer => action.run(`withdraw:${offer.id}`, async () => {
-    const response = await fetch(`/api/connect/offers/sent/${offer.id}`, { method: 'DELETE', headers: headers() })
-    if (!response.ok && response.status !== 404) throw await serverError(response)
-    setRevokeNotice(null)
-    await offers.reload()
+    const who = `@${offer.handle}`
+    const known = new Set(outbound.items.map(item => item.id))
+    const response = await fetch(`/api/connect/offers/sent/${offer.id}`, { method: 'DELETE', headers: headers() }).catch(() => null)
+    if (response && !response.ok && response.status !== 404 && response.status !== 405 && response.status < 500) throw await serverError(response)
+    const result = response?.ok ? await response.json().catch(() => null) : null
+    const fresh = await readOfferLists()
+    if (!fresh.sent || !fresh.connections) {
+      throw new ServerError(`Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, revoke their access below once the list refreshes.`)
+    }
+    if (fresh.sent.some(item => item.id === offer.id)) {
+      throw new ServerError(response?.status === 405 || (response?.status === 404 && !(await missingRoute(response)))
+        ? 'This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.'
+        : `The offer to ${who} is still waiting. Try withdrawing it again.`)
+    }
+    const accepted = result?.status === 'accepted' || fresh.connections.some(item => !known.has(item.id))
+    setRevokeNotice(accepted || !response?.ok
+      ? `The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.`
+      : `Offer to ${who} withdrawn.`)
   }, 'Couldn’t withdraw the offer.')
 
+  // An accept whose answer was lost may still have added the machine.
+  const answerUnknown = response => !response || response.status >= 500 || response.status === 202
+
   const acceptAccessOffer = offer => action.run(`accept:${offer.id}`, async () => {
-    const response = await fetch(`/api/connect/offers/received/${offer.id}/accept`, { method: 'POST', headers: headers() })
-    if (!response.ok) throw await serverError(response)
+    const response = await fetch(`/api/connect/offers/received/${offer.id}/accept`, { method: 'POST', headers: headers() }).catch(() => null)
+    if (response && !response.ok && response.status < 500) throw await serverError(response)
     await Promise.all([offers.reload(), hosts.reload()])
+    if (answerUnknown(response)) {
+      throw new ServerError(`Couldn’t confirm that @${offer.from_handle}’s offer was accepted. Check Machines you control before answering it again.`)
+    }
   }, `Couldn’t accept @${offer.from_handle}’s offer.`)
 
   const declineAccessOffer = offer => action.run(`decline:${offer.id}`, async () => {
     const response = await fetch(`/api/connect/offers/received/${offer.id}/decline`, { method: 'POST', headers: headers() })
     if (!response.ok && response.status !== 404) throw await serverError(response)
-    await offers.reload()
+    if (response.ok) {
+      await offers.reload()
+      return
+    }
+    // A 404 means it's already gone, or this Möbius can't decline: check which.
+    const fresh = await readOfferLists()
+    if (!fresh.received) throw new ServerError(`Couldn’t confirm that @${offer.from_handle}’s offer was declined.`)
+    if (fresh.received.some(item => item.id === offer.id)) throw new ServerError('This Möbius can’t decline offers yet. Update Möbius to decline it.')
   }, 'Couldn’t decline the offer.')
 
   const reconnectOutboundAccess = connection => action.run(`reconnect:${connection.id}`, async () => {
     const response = await fetch(`/api/connect/outbound/${connection.id}/reconnect`, { method: 'POST', headers: headers() })
     if (!response.ok) {
-      const refusal = await serverError(response)
       // A Möbius without this route answers with the framework's bare 404 or
       // 405, not a reason; stop offering an action it can't perform.
-      if (response.status === 405 || (response.status === 404 && refusal.message === 'Not Found')) {
-        setReconnectSupported(false)
-        throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
-      }
-      throw refusal
+      const refusal = await missingRoute(response)
+      if (refusal) throw refusal
+      setReconnectSupported(false)
+      throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
     }
-    await outbound.reload()
+    // Only the refreshed list shows whether it actually restarted.
+    const fresh = await readOfferLists()
+    const now = fresh.connections?.find(item => item.id === connection.id)
+    if (!fresh.connections) throw new ServerError(`Couldn’t confirm that ${connection.label} reconnected. Its status shows here once the list refreshes.`)
+    if (!now) throw new ServerError(`${connection.label} is no longer listed, so it wasn’t reconnected.`)
+    if (!now.online && ['error', 'ended'].includes(now.status)) {
+      throw new ServerError(`${connection.label} is still stopped. Try Reconnect again, or remove it and grant access again.`)
+    }
   }, `Couldn’t reconnect ${connection.label}.`)
 
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {
@@ -1327,6 +1401,7 @@ export default function App({ appId, token }) {
         mode={grantMode}
         handle={accessHandle}
         sentOffers={offersSupported ? offers.data?.sent || [] : []}
+        offersStale={offers.status === 'stale'}
         onMode={setGrantMode}
         onHandle={setAccessHandle}
         onSendOffer={sendAccessOffer}

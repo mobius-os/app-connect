@@ -11,8 +11,9 @@ const script = await bundle(`
 function server(state, write = () => undefined) {
   return request => {
     if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: state.hosts || [] } }
-    if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections: [], agent_access: true } }
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections: state.connections || [], agent_access: true } }
     if (request.method === 'GET' && request.path === '/api/connect/offers') {
+      if (state.offersDown) return { status: 503 }
       return state.offers ? { body: state.offers } : { status: 404 }
     }
     if (request.method === 'GET' && request.path.startsWith('/api/connect/browser-access')) return { status: 404 }
@@ -46,6 +47,7 @@ test('granting by @handle sends an offer, lists it as waiting, and withdraws it'
     await page.getByText(/Offer sent to @bob/).waitFor()
 
     await page.getByRole('button', { name: 'Withdraw' }).click()
+    await page.getByText('Offer to @bob withdrawn.').waitFor()
     await page.getByText('No machines have access.').waitFor()
   } finally { await browser.close() }
 })
@@ -101,8 +103,7 @@ test('accepting and declining one offer exclude each other while either is answe
   } finally { await browser.close() }
 })
 
-function stoppedAccess(write) {
-  const connections = [{ id: 'o_1', label: 'Laptop', target: 'https://example.com', online: false, status: 'error' }]
+function stoppedAccess(write, connections = [{ id: 'o_1', label: 'Laptop', target: 'https://example.com', online: false, status: 'error' }]) {
   return request => {
     if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections, agent_access: true } }
     if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
@@ -110,15 +111,32 @@ function stoppedAccess(write) {
   }
 }
 
-test('a stopped access offers Reconnect and restarts it', async () => {
+test('a stopped access offers Reconnect and shows the refreshed running state', async () => {
+  const connections = [{ id: 'o_1', label: 'Laptop', target: 'https://example.com', online: false, status: 'error' }]
   const { browser, page, count } = await open(script, stoppedAccess(request => {
-    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') return { body: { id: 'o_1', online: true } }
-  }))
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      connections[0] = { ...connections[0], online: true, status: 'active' }
+      return { body: { id: 'o_1', online: true } }
+    }
+  }, connections))
   try {
     await page.getByText('Stopped', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Reconnect' }).click()
-    await page.waitForFunction(() => document.querySelector('.cn-error') === null)
+    await page.getByText('Service running', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0)
+    assert.equal(await page.locator('.cn-error').count(), 0)
     assert.equal(count('POST', '/api/connect/outbound/o_1/reconnect'), 1)
+  } finally { await browser.close() }
+})
+
+test('a reconnect the refreshed list still shows stopped says so instead of succeeding', async () => {
+  const { browser, page } = await open(script, stoppedAccess(request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') return { body: { id: 'o_1', online: true } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    await page.getByText('Laptop is still stopped. Try Reconnect again, or remove it and grant access again.').waitFor()
+    await page.getByText('Stopped', { exact: true }).waitFor()
   } finally { await browser.close() }
 })
 
@@ -151,5 +169,103 @@ test('each outbound access status gets its own label; only a starting one says C
     assert.deepEqual(pills, ['Service running', 'Connecting…', 'Revoking…', 'Revoked'])
     // A revoke in flight or done can't be reconnected; the platform refuses it.
     assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0)
+  } finally { await browser.close() }
+})
+
+test('withdrawing an offer the other side already accepted never says their access ended', async () => {
+  const state = { offers: { sent: [{ id: 'co_5', handle: 'bob', agent: false, status: 'pending' }], received: [] }, connections: [] }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_5') {
+      // Bob accepted just before: the offer is gone and his access exists.
+      state.offers.sent = []
+      state.connections = [{ id: 'o_9', label: '@bob’s Möbius', target: 'bob.example.test', online: true, status: 'active' }]
+      return { status: 404, body: { detail: 'Offer not found', code: 'offer_not_found' } }
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Withdraw' }).click()
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    await page.getByText('@bob’s Möbius', { exact: true }).waitFor()
+    assert.equal(await page.getByText(/withdrawn/).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Revoke access' }).count(), 1)
+  } finally { await browser.close() }
+})
+
+test('a withdraw whose lists cannot be refreshed reports an unknown outcome', async () => {
+  const state = { offers: { sent: [{ id: 'co_6', handle: 'bob', agent: false, status: 'pending' }], received: [] } }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_6') {
+      state.offersDown = true
+      return { body: { ok: true } }
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Withdraw' }).click()
+    await page.getByText('Couldn’t confirm whether the offer to @bob was withdrawn. If they already accepted it, revoke their access below once the list refreshes.').waitFor()
+    assert.equal(await page.getByText('Offer to @bob withdrawn.').count(), 0)
+    // The kept offer list is stale, so offer actions wait for a fresh one.
+    assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
+    await page.getByText(/Offer changes are paused until they refresh/).waitFor()
+  } finally { await browser.close() }
+})
+
+test('a sent offer whose answer was lost is shown only once the refreshed list has it', async () => {
+  const state = { offers: { sent: [], received: [] } }
+  let listed = false
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') {
+      if (listed) state.offers.sent = [{ id: 'co_7', handle: 'cyd', agent: false, status: 'pending' }]
+      return { abort: true }
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('cyd')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText('Couldn’t confirm whether the offer to @cyd was sent. Check the offers listed below before sending it again.').waitFor()
+    assert.equal(await page.getByText(/Offer sent to/).count(), 0)
+
+    listed = true
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText(/The offer to @cyd is listed below, but its delivery wasn’t confirmed\. Until they accept, you can withdraw it; after that, revoke their access instead\./).waitFor()
+    await page.getByText('Waiting for @cyd to accept in their Connect.').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a Möbius that lists offers but lacks the send route falls back to the pasted command', async () => {
+  const state = { offers: { sent: [], received: [] } }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') return { status: 405, body: { detail: 'Method Not Allowed' } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('dee')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText('This Möbius can’t send offers by @handle yet. Paste their command instead, or update Möbius.').waitFor()
+    await page.getByPlaceholder('Paste their curl … | sh command').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a decline the platform cannot perform keeps the offer and says why', async () => {
+  const state = { offers: { sent: [], received: [{ id: 'co_8', from_handle: 'ana', agent: false, status: 'pending' }] } }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.path === '/api/connect/offers/received/co_8/decline') return { status: 404, body: { detail: 'Not Found' } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Decline' }).click()
+    await page.getByText('This Möbius can’t decline offers yet. Update Möbius to decline it.').waitFor()
+    await page.getByRole('heading', { name: 'Access offered to you' }).waitFor()
+  } finally { await browser.close() }
+})
+
+test('an accept whose answer was lost refreshes and does not claim success', async () => {
+  const state = { offers: { sent: [], received: [{ id: 'co_9', from_handle: 'ana', agent: false, status: 'pending' }] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.path === '/api/connect/offers/received/co_9/accept') return { abort: true }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Accept' }).click()
+    await page.getByText('Couldn’t confirm that @ana’s offer was accepted. Check Machines you control before answering it again.').waitFor()
+    assert.ok(count('GET', '/api/connect/hosts') >= 2)
   } finally { await browser.close() }
 })

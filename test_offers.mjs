@@ -8,8 +8,9 @@ const script = await bundle(`
 `)
 
 // The platform's own answer shapes (backend/app/routes/connect_offers.py).
-const sentView = (id, handle, status = 'pending', agent = false) => ({
-  id, handle, agent, status, delivered_to: 'their.example.test', created_at: 1, expires_at: 4102444800,
+// delivered_to stays null while their Möbius hasn't confirmed receiving it.
+const sentView = (id, handle, status = 'pending', agent = false, deliveredTo = 'their.example.test') => ({
+  id, handle, agent, status, delivered_to: deliveredTo, created_at: 1, expires_at: 4102444800,
 })
 const receivedView = (id, fromHandle, status = 'pending', agent = false) => ({
   id, from_handle: fromHandle, from_host: 'their.example.test', agent, status, received_at: 1, expires_at: 4102444800,
@@ -35,7 +36,7 @@ test('granting by @handle sends an offer, lists it as waiting, and withdraws it'
   const state = { offers: { sent: [], received: [] } }
   const { browser, page, requests } = await open(script, server(state, request => {
     if (request.method === 'POST' && request.path === '/api/connect/offers') {
-      state.offers.sent = [{ id: 'co_1', handle: 'bob', agent: true, status: 'pending' }]
+      state.offers.sent = [sentView('co_1', 'bob', 'pending', true)]
       return { body: sentView('co_1', 'bob', 'pending', true) }
     }
     if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_1') {
@@ -272,16 +273,46 @@ test('a delivered offer reports the state the platform saved, withdrawn or accep
     await page.getByText('@eve already accepted the offer. Their access is listed below; revoke it there.').waitFor()
     await page.getByRole('button', { name: 'Revoke access' }).waitFor()
 
-    // 202: kept by the platform but not confirmed by their Möbius.
-    answer = () => {
-      state.offers.sent = [sentView('co_u', 'fay')]
-      return { status: 202, body: sentView('co_u', 'fay') }
+  } finally { await browser.close() }
+})
+
+test('an offer their Möbius never confirmed says so, also after Connect is reopened', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') {
+      // 202: kept by the platform but not confirmed by their Möbius.
+      state.offers.sent = [sentView('co_u', 'fay', 'pending', false, null)]
+      return { status: 202, body: sentView('co_u', 'fay', 'pending', false, null) }
     }
+  }))
+  const unconfirmed = async () => {
+    const card = page.getByRole('region', { name: 'Can control this Möbius' }).locator('article', { hasText: '@fay' })
+    await card.getByText('Their Möbius hasn’t confirmed receiving this offer. It may still arrive; withdraw it to stop it being accepted.').waitFor()
+    await card.getByText('Not confirmed', { exact: true }).waitFor()
+    // Nothing on the card says it arrived or is waiting on their answer.
+    assert.equal(await card.getByText(/Offer sent|Waiting for|accept in their Connect/).count(), 0)
+  }
+  try {
     await page.getByRole('button', { name: 'Grant access' }).click()
     await page.getByLabel('Their Möbius @handle').fill('fay')
     await page.getByRole('button', { name: 'Send offer' }).click()
     await page.getByText(/Their Möbius didn’t confirm the offer to @fay yet\. It may still arrive\./).waitFor()
+    await unconfirmed()
+
+    // Reopened: only the listed offer remains, without the send's own notice.
+    await page.reload()
+    await page.evaluate(() => { window.mobius = { signal: () => {}, clipboard: { writeText: async () => true } } })
+    await page.addScriptTag({ content: script })
+    await unconfirmed()
+    assert.equal(await page.getByText(/didn’t confirm the offer/).count(), 0)
+
+    // Once the platform records the delivery, the card says it was sent.
+    state.offers.sent = [sentView('co_u', 'fay')]
+    await page.reload()
+    await page.evaluate(() => { window.mobius = { signal: () => {}, clipboard: { writeText: async () => true } } })
+    await page.addScriptTag({ content: script })
     await page.getByText('Waiting for @fay to accept in their Connect.').waitFor()
+    assert.equal(await page.getByText('Not confirmed', { exact: true }).count(), 0)
   } finally { await browser.close() }
 })
 
@@ -469,7 +500,7 @@ test('a delayed reconnect read never brings back a machine removed meanwhile', a
   } finally { await browser.close() }
 })
 
-test('a reconnect whose machine was removed elsewhere says so and does not show it', async () => {
+test('a reconnect whose machine is no longer listed does not claim either outcome', async () => {
   const connections = [{ id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' }]
   const { gate, answer } = heldOutbound(connections, request => {
     if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
@@ -484,7 +515,9 @@ test('a reconnect whose machine was removed elsewhere says so and does not show 
     // Removed from another device before the delayed read is answered.
     connections.splice(0, 1)
     gate.release()
-    await page.getByText('Laptop is no longer listed, so it wasn’t reconnected.').waitFor()
+    // Gone from the list proves only that: not that the reconnect failed.
+    await page.getByText('Laptop is no longer listed here, so Connect can’t show whether it reconnected.').waitFor()
+    assert.equal(await page.getByText(/wasn’t reconnected/).count(), 0)
     assert.equal(await page.getByText('Laptop', { exact: true }).count(), 0)
     assert.equal(await page.getByText('Service running', { exact: true }).count(), 0)
   } finally { await browser.close() }

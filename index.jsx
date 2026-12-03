@@ -458,24 +458,31 @@ function OutboundAccess({
     {revokeNotice ? <p className="cn-browser-note" role="status">{revokeNotice}</p> : null}
     {sentOffers.length && offersPaused ? <p className="cn-browser-note" role="status">Showing the last offers that loaded. Offer changes are paused until they refresh.</p> : null}
     {sentOffers.length ? <div className="cn-list" aria-label="Access offers waiting to be accepted">
-      {sentOffers.map(offer => <article className="cn-outbound" key={offer.id}>
-        <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
-        <div className="cn-outbound-copy">
-          <div className="cn-host-top">
-            <span className="cn-outbound-name">@{offer.handle}</span>
-            <span className={`cn-pill ${offer.status === 'expired' ? '' : 'wait'}`}><span className="cn-pill-dot" aria-hidden="true"/>{offer.status === 'expired' ? 'Offer expired' : 'Offer sent'}</span>
+      {sentOffers.map(offer => {
+        const expired = offer.status === 'expired'
+        // The platform records delivered_to only once their Möbius confirmed
+        // receiving it; until then it may or may not have arrived.
+        const unconfirmed = !expired && !offer.delivered_to
+        return <article className="cn-outbound" key={offer.id}>
+          <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
+          <div className="cn-outbound-copy">
+            <div className="cn-host-top">
+              <span className="cn-outbound-name">@{offer.handle}</span>
+              <span className={`cn-pill ${expired ? '' : 'wait'}`}><span className="cn-pill-dot" aria-hidden="true"/>{expired ? 'Offer expired' : unconfirmed ? 'Not confirmed' : 'Offer sent'}</span>
+            </div>
+            <span className="cn-outbound-meta">
+              {expired ? 'It expired without being accepted. Withdraw it and send a new one.'
+                : unconfirmed ? `Their Möbius hasn’t confirmed receiving this offer. It may still arrive; withdraw it to stop it being accepted${offer.agent ? ' · Full access' : ''}.`
+                  : `Waiting for @${offer.handle} to accept in their Connect${offer.agent ? ' · Full access' : ''}.`}
+            </span>
           </div>
-          <span className="cn-outbound-meta">
-            {offer.status === 'expired' ? 'They didn’t accept in time. Withdraw it and send a new one.'
-              : `Waiting for @${offer.handle} to accept in their Connect${offer.agent ? ' · Full access' : ''}.`}
-          </span>
-        </div>
-        <div className="cn-outbound-actions">
-          <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={paused || pending.includes(`withdraw:${offer.id}`)}>
-            {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
-          </button>
-        </div>
-      </article>)}
+          <div className="cn-outbound-actions">
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={paused || pending.includes(`withdraw:${offer.id}`)}>
+              {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
+            </button>
+          </div>
+        </article>
+      })}
     </div> : null}
     {connections.length ? <div className="cn-list" aria-label="Machines that can control this Möbius">
       {connections.map(connection => {
@@ -1150,7 +1157,8 @@ export default function App({ appId, token }) {
     if (!observed) {
       setRevokeNotice(`Couldn’t confirm that ${label} reconnected. Its status shows here once the list refreshes.`)
     } else if (!now) {
-      setRevokeNotice(`${label} is no longer listed, so it wasn’t reconnected.`)
+      // Gone from the list says only that; it may have reconnected first.
+      setRevokeNotice(`${label} is no longer listed here, so Connect can’t show whether it reconnected.`)
     } else if (!now.online && ['error', 'ended'].includes(now.status)) {
       setRevokeNotice(`${label} still shows as stopped. Its status updates here as the list refreshes; if it stays stopped, try Reconnect again or remove it.`)
     }

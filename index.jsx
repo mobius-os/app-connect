@@ -1113,20 +1113,15 @@ export default function App({ appId, token }) {
     await outbound.reload()
   }, 'Couldn’t change full access.')
 
-  // Read the lists again before saying what happened to an offer: a missing
-  // answer or a 404 alone can't tell withdrawn from accepted. A null list is
-  // one that couldn't be read now.
-  const readOfferLists = async () => {
-    const [offerList, accessList] = await Promise.all([
+  // Read the offers again before saying what happened to one: a missing
+  // answer or a 404 alone can't say whether it arrived or is gone. Null means
+  // the list couldn't be read now.
+  const readOffers = async () => {
+    const [list] = await Promise.all([
       loadConnectionList('/api/connect/offers', 'received', 'Access offers', headers()),
-      loadConnectionList('/api/connect/outbound', 'connections', 'Shared access', headers()),
+      offers.reload(),
     ])
-    await Promise.all([offers.reload(), outbound.reload()])
-    return {
-      sent: offerList.ready && Array.isArray(offerList.data?.sent) ? offerList.data.sent : null,
-      received: offerList.ready ? offerList.items : null,
-      connections: accessList.ready ? accessList.items : null,
-    }
+    return list.ready && Array.isArray(list.data?.sent) ? list.data : null
   }
 
   // The framework's bare answer for a route this Möbius doesn't have.
@@ -1150,8 +1145,8 @@ export default function App({ appId, token }) {
     }
     if (!response?.ok) {
       // A lost answer may still have sent it; only the refreshed list can say.
-      const fresh = await readOfferLists()
-      const listed = fresh.sent?.some(offer => offer.handle?.toLowerCase() === handle.toLowerCase() && offer.status !== 'expired')
+      const fresh = await readOffers()
+      const listed = fresh?.sent.some(offer => offer.handle?.toLowerCase() === handle.toLowerCase() && offer.status !== 'expired')
       if (!listed) throw new ServerError(`Couldn’t confirm whether the offer to @${handle} was sent. Check the offers listed below before sending it again.`)
       closeSharing()
       setRevokeNotice(`The offer to @${handle} is listed below, but its delivery wasn’t confirmed. Until they accept, you can withdraw it; after that, revoke their access instead.`)
@@ -1165,16 +1160,15 @@ export default function App({ appId, token }) {
     await offers.reload()
   }, 'Couldn’t send the offer.')
 
-  // Withdrawing only cancels a waiting offer. It never revokes access the
-  // other person already accepted, so it never says they lost it.
+  // Withdrawing only cancels a waiting offer, and the platform answers the
+  // same whether or not they had already accepted it. So it never says access
+  // ended: a gone offer may now be access, which only Revoke removes.
   const withdrawAccessOffer = offer => action.run(`withdraw:${offer.id}`, async () => {
     const who = `@${offer.handle}`
-    const known = new Set(outbound.items.map(item => item.id))
     const response = await fetch(`/api/connect/offers/sent/${offer.id}`, { method: 'DELETE', headers: headers() }).catch(() => null)
     if (response && !response.ok && response.status !== 404 && response.status !== 405 && response.status < 500) throw await serverError(response)
-    const result = response?.ok ? await response.json().catch(() => null) : null
-    const fresh = await readOfferLists()
-    if (!fresh.sent || !fresh.connections) {
+    const [fresh] = await Promise.all([readOffers(), outbound.reload()])
+    if (!fresh) {
       throw new ServerError(`Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, revoke their access below once the list refreshes.`)
     }
     if (fresh.sent.some(item => item.id === offer.id)) {
@@ -1182,10 +1176,7 @@ export default function App({ appId, token }) {
         ? 'This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.'
         : `The offer to ${who} is still waiting. Try withdrawing it again.`)
     }
-    const accepted = result?.status === 'accepted' || fresh.connections.some(item => !known.has(item.id))
-    setRevokeNotice(accepted || !response?.ok
-      ? `The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.`
-      : `Offer to ${who} withdrawn.`)
+    setRevokeNotice(`The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.`)
   }, 'Couldn’t withdraw the offer.')
 
   // An accept whose answer was lost may still have added the machine.
@@ -1208,8 +1199,8 @@ export default function App({ appId, token }) {
       return
     }
     // A 404 means it's already gone, or this Möbius can't decline: check which.
-    const fresh = await readOfferLists()
-    if (!fresh.received) throw new ServerError(`Couldn’t confirm that @${offer.from_handle}’s offer was declined.`)
+    const fresh = await readOffers()
+    if (!fresh) throw new ServerError(`Couldn’t confirm that @${offer.from_handle}’s offer was declined.`)
     if (fresh.received.some(item => item.id === offer.id)) throw new ServerError('This Möbius can’t decline offers yet. Update Möbius to decline it.')
   }, 'Couldn’t decline the offer.')
 
@@ -1224,9 +1215,11 @@ export default function App({ appId, token }) {
       throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
     }
     // Only the refreshed list shows whether it actually restarted.
-    const fresh = await readOfferLists()
-    const now = fresh.connections?.find(item => item.id === connection.id)
-    if (!fresh.connections) throw new ServerError(`Couldn’t confirm that ${connection.label} reconnected. Its status shows here once the list refreshes.`)
+    const fresh = await loadConnectionList('/api/connect/outbound', 'connections', 'Shared access', headers())
+    if (fresh.ready) outbound.update(() => fresh.items)
+    else await outbound.reload()
+    const now = fresh.items.find(item => item.id === connection.id)
+    if (!fresh.ready) throw new ServerError(`Couldn’t confirm that ${connection.label} reconnected. Its status shows here once the list refreshes.`)
     if (!now) throw new ServerError(`${connection.label} is no longer listed, so it wasn’t reconnected.`)
     if (!now.online && ['error', 'ended'].includes(now.status)) {
       throw new ServerError(`${connection.label} is still stopped. Try Reconnect again, or remove it and grant access again.`)

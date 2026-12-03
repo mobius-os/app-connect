@@ -47,7 +47,8 @@ test('granting by @handle sends an offer, lists it as waiting, and withdraws it'
     await page.getByText(/Offer sent to @bob/).waitFor()
 
     await page.getByRole('button', { name: 'Withdraw' }).click()
-    await page.getByText('Offer to @bob withdrawn.').waitFor()
+    // The platform answers {ok:true} whether or not they had accepted first.
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
     await page.getByText('No machines have access.').waitFor()
   } finally { await browser.close() }
 })
@@ -172,22 +173,26 @@ test('each outbound access status gets its own label; only a starting one says C
   } finally { await browser.close() }
 })
 
-test('withdrawing an offer the other side already accepted never says their access ended', async () => {
-  const state = { offers: { sent: [{ id: 'co_5', handle: 'bob', agent: false, status: 'pending' }], received: [] }, connections: [] }
-  const { browser, page } = await open(script, server(state, request => {
+test('withdrawing an offer whose access already exists never says that access ended', async () => {
+  // Bob's access is already listed; the platform still answers {ok:true}.
+  const state = {
+    offers: { sent: [{ id: 'co_5', handle: 'bob', agent: false, status: 'pending' }], received: [] },
+    connections: [{ id: 'o_9', label: '@bob’s Möbius', target: 'bob.example.test', online: true, status: 'active' }],
+  }
+  const { browser, page, count } = await open(script, server(state, request => {
     if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_5') {
-      // Bob accepted just before: the offer is gone and his access exists.
       state.offers.sent = []
-      state.connections = [{ id: 'o_9', label: '@bob’s Möbius', target: 'bob.example.test', online: true, status: 'active' }]
-      return { status: 404, body: { detail: 'Offer not found', code: 'offer_not_found' } }
+      return { body: { ok: true } }
     }
   }))
   try {
+    await page.getByText('@bob’s Möbius', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Withdraw' }).click()
     await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+    assert.equal(await page.getByText(/withdrawn|no longer has access/).count(), 0)
     await page.getByText('@bob’s Möbius', { exact: true }).waitFor()
-    assert.equal(await page.getByText(/withdrawn/).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Revoke access' }).count(), 1)
+    assert.equal(count('DELETE', '/api/connect/outbound/o_9'), 0)
   } finally { await browser.close() }
 })
 
@@ -202,7 +207,7 @@ test('a withdraw whose lists cannot be refreshed reports an unknown outcome', as
   try {
     await page.getByRole('button', { name: 'Withdraw' }).click()
     await page.getByText('Couldn’t confirm whether the offer to @bob was withdrawn. If they already accepted it, revoke their access below once the list refreshes.').waitFor()
-    assert.equal(await page.getByText('Offer to @bob withdrawn.').count(), 0)
+    assert.equal(await page.getByText(/no longer waiting/).count(), 0)
     // The kept offer list is stale, so offer actions wait for a fresh one.
     assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
     await page.getByText(/Offer changes are paused until they refresh/).waitFor()

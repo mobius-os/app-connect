@@ -13,12 +13,34 @@ import {
   appVisible,
   onAppVisibilityChange,
 } from './connect-state.mjs'
-import { failureMessage, responseError, responseErrorData, serverError } from './connect-api.mjs'
+import { ServerError, failureMessage, responseError, responseErrorData, serverError } from './connect-api.mjs'
 import { CopyCommand, InlineActionConfirm, useAction, usePolledList } from './connect-ui.jsx'
 import BrowserAccessSection, { SharedWithMe, useSharedDirectory } from './BrowserAccessSection.jsx'
 
 const DISCONNECT_COMMAND = 'python3 ~/.mobius-connect/runner.py --uninstall'
 const DEFAULT_MACHINE_NAME = 'My machine'
+// An offline outbound access, by the platform's saved status: [label, pill class].
+// Only a starting runner is Connecting; a revoke in flight or done never restarts.
+const OUTBOUND_STATUS = new Map([
+  ['connecting', ['Connecting…', 'wait']],
+  ['active', ['Connecting…', 'wait']],
+  ['error', ['Stopped', 'wait']],
+  ['ended', ['Ended', '']],
+  ['revoking', ['Revoking…', '']],
+  ['revoked', ['Revoked', '']],
+])
+
+// Where accepted access is ended. Notices name the control and its section
+// rather than "below": the machines list may not be loaded when they show.
+const REVOKE_THERE = 'with Revoke access on their machine under “Can control this Möbius”'
+
+// What the platform says happened to a delivered offer, by its saved state.
+const SENT_OUTCOME = new Map([
+  ['pending', who => `Offer sent to ${who}. They’ll get access once they accept it in their Connect.`],
+  ['redeeming', who => `${who} is accepting the offer now. Their access shows below once it connects.`],
+  ['connected', who => `${who} already accepted the offer. To end their access, use Revoke access on their machine under “Can control this Möbius”.`],
+  ['withdrawn', who => `The offer reached ${who} but was withdrawn meanwhile. If they accepted it first, withdrawing doesn’t remove their access; end it ${REVOKE_THERE}.`],
+])
 
 const CSS = `
   * { box-sizing: border-box; }
@@ -88,6 +110,10 @@ const CSS = `
   .cn-agent-choice { display: flex; align-items: flex-start; gap: 9px; margin-top: 13px; font-size: 13px; line-height: 1.4; cursor: pointer; }
   .cn-agent-choice input, .cn-agent-toggle input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--cn-violet); flex: none; }
   .cn-agent-choice small { display: block; color: var(--muted); font-size: 11.5px; }
+  .cn-mode { display: inline-flex; gap: 2px; margin: 0 0 14px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+  .cn-mode button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font: 650 12.5px var(--font); cursor: pointer; }
+  .cn-mode button[aria-pressed="true"] { color: var(--text); background: var(--surface-2, rgba(127,127,127,.16)); }
+  .cn-mode button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
   .cn-agent-toggle { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--muted); font: 650 12.5px var(--font); white-space: nowrap; cursor: pointer; transition: background 160ms ease-out, color 160ms ease-out; }
   .cn-agent-toggle:hover { background: var(--surface-2); }
   .cn-agent-toggle.is-on { color: var(--text); border-color: color-mix(in srgb, var(--cn-violet) 45%, var(--border)); background: color-mix(in srgb, var(--cn-violet) 10%, transparent); }
@@ -302,23 +328,120 @@ function DisconnectPanel({
   </div>
 }
 
-function OutboundAccess({
-  connections, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
-  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent,
+function ReceivedOffers({ offers, pending, stale, onAccept, onDecline }) {
+  if (!offers.length) return null
+  return <section className="cn-section cn-section-first" aria-labelledby="cn-offers-title">
+    <div className="cn-section-head">
+      <div className="cn-section-heading">
+        <h2 className="cn-secttitle" id="cn-offers-title">Access offered to you</h2>
+        <span className="cn-count">{offers.length}</span>
+      </div>
+    </div>
+    <div className="cn-list">
+      {offers.map(offer => {
+        const accepting = pending.includes(`accept:${offer.id}`)
+        // Accepting and declining one offer are exclusive answers.
+        const answering = accepting || pending.includes(`decline:${offer.id}`)
+        const expired = offer.status === 'expired'
+        return <article className="cn-outbound" key={offer.id}>
+          <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
+          <div className="cn-outbound-copy">
+            <div className="cn-host-top">
+              <span className="cn-outbound-name">@{offer.from_handle}’s Möbius</span>
+              <span className={`cn-pill ${expired ? '' : 'busy'}`}><span className="cn-pill-dot" aria-hidden="true"/>{expired ? 'Expired' : 'New offer'}</span>
+            </div>
+            <span className="cn-outbound-meta">
+              {expired ? 'This offer expired. Ask them to send a new one.'
+                : `@${offer.from_handle} offered you control of their Möbius${offer.agent ? ', with full access' : ''}. Accepting adds it to Machines you control.`}
+            </span>
+          </div>
+          <div className="cn-outbound-actions">
+            {expired ? null : <button className="cn-btn cn-btn-sm" onClick={() => onAccept(offer)} disabled={stale || answering}>
+              {accepting ? 'Connecting…' : 'Accept'}
+            </button>}
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onDecline(offer)} disabled={stale || answering}>
+              {expired ? 'Remove' : 'Decline'}
+            </button>
+          </div>
+        </article>
+      })}
+    </div>
+  </section>
+}
+
+// Whether a grant may go out from `via` ('handle' or 'command'). Each submit
+// button and its handler use this one rule, so a grant is sent only as the
+// form shows it: from the mode on screen, with every list it reads loaded,
+// nothing else in flight, and full access only while its option is offered.
+// A full-access choice the platform stops offering blocks the grant rather
+// than being sent hidden or dropped; the owner unchecks it to go without.
+function grantReady({
+  via, byHandle, connectionsShown, stale, offersPaused, pending = [], handle = '', label = '', command = '', agent, agentSupported,
 }) {
+  if (via !== (byHandle ? 'handle' : 'command')) return false
+  if (!connectionsShown || stale) return false
+  if (pending.includes('send-offer') || pending.includes('grant-access')) return false
+  if (agent && !agentSupported) return false
+  if (via === 'handle') return !offersPaused && /^@?[a-z0-9_]{3,30}$/i.test(handle.trim())
+  return Boolean(label.trim() && command.trim())
+}
+
+function OutboundAccess({
+  connections, connectionsShown = true, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
+  onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
+  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false, offersSettling = false, settlingWithdrawIds = [],
+  onMode, onHandle, onSendOffer, onWithdrawOffer,
+}) {
+  const byHandle = handleSupported && mode === 'handle'
+  // A grant's answer closes and clears the form, so while either grant is out
+  // the draft it was sent from can't change, be cancelled, or switch modes.
+  const sending = pending.includes('send-offer')
+  const connecting = pending.includes('grant-access')
+  const submitting = sending || connecting
+  // Sending reads both lists, so either not freshly loaded pauses it. A
+  // withdraw only cancels one listed offer, so only the offer list pauses it;
+  // the machines list loading, stale or failed never hides or blocks offers.
+  // Nor does an offer answer the list hasn't shown yet; only sending waits.
+  const ready = grantReady({
+    via: byHandle ? 'handle' : 'command', byHandle, connectionsShown, stale, offersPaused: offersPaused || offersSettling, pending, handle, label, command, agent, agentSupported,
+  })
+  // Full access chosen but no longer offered stays visible so it can be unchecked.
+  const agentWithdrawn = agent && !agentSupported
+  // Granting needs the machines list it adds to.
+  const grantBlocked = stale || !connectionsShown
   return <section className="cn-section" aria-labelledby="cn-access-title">
     <div className="cn-section-head">
       <div className="cn-section-heading">
         <h2 className="cn-secttitle" id="cn-access-title">Can control this Möbius</h2>
-        <span className="cn-count">{connections.length}</span>
+        {connectionsShown ? <span className="cn-count">{connections.length}</span> : null}
       </div>
-      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={stale && !open}>
+      <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={open ? onCancel : onOpen} disabled={open ? submitting : grantBlocked}>
         {open ? 'Cancel' : <><Plus size={16}/>Grant access</>}
       </button>
     </div>
 
     {open ? <div className="cn-inline-form cn-access-form">
-      <div className="cn-share-grid">
+      {handleSupported ? <div className="cn-mode" role="group" aria-label="How to grant access">
+        <button type="button" aria-pressed={byHandle} onClick={() => onMode('handle')} disabled={submitting}>By @handle</button>
+        <button type="button" aria-pressed={!byHandle} onClick={() => onMode('command')} disabled={submitting}>Paste command</button>
+      </div> : null}
+      {byHandle ? <div className="cn-share-grid">
+        <label className="cn-field">
+          <span className="cn-label">Their Möbius @handle</span>
+          <input
+            className="cn-input"
+            value={handle}
+            maxLength={31}
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="@alex"
+            disabled={submitting}
+            onChange={event => onHandle(event.target.value)}
+          />
+        </label>
+      </div> : <div className="cn-share-grid">
         <label className="cn-field">
           <span className="cn-label">Name</span>
           <input
@@ -327,6 +450,7 @@ function OutboundAccess({
             maxLength={80}
             autoFocus
             placeholder="Alex’s Möbius"
+            disabled={submitting}
             onChange={event => onLabel(event.target.value)}
           />
         </label>
@@ -338,31 +462,69 @@ function OutboundAccess({
             rows={1}
             spellCheck={false}
             placeholder="Paste their curl … | sh command"
+            disabled={submitting}
             onChange={event => onCommand(event.target.value)}
           />
         </label>
-      </div>
-      {agentSupported ? <label className="cn-agent-choice">
-        <input type="checkbox" checked={agent} onChange={event => onAgent(event.target.checked)}/>
+      </div>}
+      {agentSupported || agent ? <label className="cn-agent-choice">
+        <input type="checkbox" checked={agent} disabled={submitting} onChange={event => onAgent(event.target.checked && agentSupported)}/>
         <span>Full access
           <small>It can also use this Möbius the way your chats’ agent does, with owner-level authority.</small>
         </span>
       </label> : null}
-      <div className="cn-form-footer">
-        <p className="cn-share-warning">Full command access until you revoke it.</p>
-        <button className="cn-btn" onClick={onGrant} disabled={stale || pending.includes('grant-access') || !label.trim() || !command.trim()}>
-          {pending.includes('grant-access') ? 'Connecting…' : 'Grant access'}
+      {agentWithdrawn ? <p className="cn-browser-note" role="status">This Möbius isn’t offering full access right now, so this grant is paused. Uncheck Full access to grant without it, or wait until it’s offered again.</p> : null}
+      {byHandle ? <div className="cn-form-footer">
+        <p className="cn-share-warning">They get full command access once they accept, until you revoke it.</p>
+        <button className="cn-btn" onClick={onSendOffer} disabled={!ready}>
+          {sending ? 'Sending…' : 'Send offer'}
         </button>
-      </div>
+      </div> : <div className="cn-form-footer">
+        <p className="cn-share-warning">Full command access until you revoke it.</p>
+        <button className="cn-btn" onClick={onGrant} disabled={!ready}>
+          {connecting ? 'Connecting…' : 'Grant access'}
+        </button>
+      </div>}
     </div> : null}
 
     {revokeNotice ? <p className="cn-browser-note" role="status">{revokeNotice}</p> : null}
+    {connectionsShown ? null : <p className="cn-browser-note" role="status">The machines that can control this Möbius haven’t loaded, so Revoke access isn’t available here yet.</p>}
+    {sentOffers.length && offersPaused ? <p className="cn-browser-note" role="status">Showing the last offers that loaded. Offer changes are paused until they refresh.</p> : null}
+    {sentOffers.length ? <div className="cn-list" aria-label="Access offers waiting to be accepted">
+      {sentOffers.map(offer => {
+        const expired = offer.status === 'expired'
+        // The platform records delivered_to only once their Möbius confirmed
+        // receiving it; until then it may or may not have arrived.
+        const unconfirmed = !expired && !offer.delivered_to
+        return <article className="cn-outbound" key={offer.id}>
+          <div className="cn-host-symbol" aria-hidden="true"><Desktop size={20}/></div>
+          <div className="cn-outbound-copy">
+            <div className="cn-host-top">
+              <span className="cn-outbound-name">@{offer.handle}</span>
+              <span className={`cn-pill ${expired ? '' : 'wait'}`}><span className="cn-pill-dot" aria-hidden="true"/>{expired ? 'Offer expired' : unconfirmed ? 'Not confirmed' : 'Offer sent'}</span>
+            </div>
+            <span className="cn-outbound-meta">
+              {expired ? 'It expired without being accepted. Withdraw it and send a new one.'
+                : unconfirmed ? `Their Möbius hasn’t confirmed receiving this offer. It may still arrive; withdraw it to stop it being accepted${offer.agent ? ' · Full access' : ''}.`
+                  : `Waiting for @${offer.handle} to accept in their Connect${offer.agent ? ' · Full access' : ''}.`}
+            </span>
+          </div>
+          <div className="cn-outbound-actions">
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={offersPaused || settlingWithdrawIds.includes(offer.id) || pending.includes(`withdraw:${offer.id}`)}>
+              {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
+            </button>
+          </div>
+        </article>
+      })}
+    </div> : null}
     {connections.length ? <div className="cn-list" aria-label="Machines that can control this Möbius">
       {connections.map(connection => {
         const confirming = confirmingId === connection.id
         const revoking = pending.includes(`revoke:${connection.id}`)
-        const status = connection.online ? 'Service running' : (connection.status === 'ended' ? 'Ended' : 'Needs attention')
-        const statusClass = connection.online ? 'on' : (connection.status === 'ended' ? '' : 'wait')
+        const stopped = !connection.online && (connection.status === 'ended' || connection.status === 'error')
+        const reconnecting = pending.includes(`reconnect:${connection.id}`)
+        const [status, statusClass] = connection.online ? ['Service running', 'on']
+          : OUTBOUND_STATUS.get(connection.status) || ['Needs attention', 'wait']
         return <article className={`cn-outbound${confirming ? ' is-confirming' : ''}`} key={connection.id}>
           <div className="cn-host-symbol" aria-hidden="true">
             <Desktop size={20}/>
@@ -373,6 +535,9 @@ function OutboundAccess({
               <span className={`cn-pill ${statusClass}`}><span className="cn-pill-dot" aria-hidden="true"/>{status}</span>
             </div>
             <span className="cn-outbound-meta">{connection.target}</span>
+            {stopped ? <span className="cn-outbound-meta">
+              {connection.status === 'ended' ? 'The connection was closed.' : 'The connection stopped unexpectedly.'} {reconnectSupported ? 'Reconnect to restore access, or remove it.' : 'Remove it and grant access again.'}
+            </span> : null}
           </div>
           <div className="cn-outbound-actions">
             {agentSupported && connection.status === 'active' ? <label
@@ -386,6 +551,11 @@ function OutboundAccess({
                 onChange={event => onToggleAgent(connection, event.target.checked)}
               />Full access
             </label> : null}
+            {stopped && reconnectSupported && !confirming ? <button
+              className="cn-btn cn-btn-ghost cn-btn-sm"
+              onClick={() => onReconnect(connection)}
+              disabled={stale || reconnecting || revoking}
+            >{reconnecting ? 'Reconnecting…' : 'Reconnect'}</button> : null}
             <InlineActionConfirm
               open={confirming}
               triggerLabel={connection.online ? 'Revoke access' : 'Remove access'}
@@ -394,13 +564,13 @@ function OutboundAccess({
               onOpen={() => onConfirm(connection.id)}
               onCancel={onKeep}
               onConfirm={() => onRevoke(connection)}
-              disabled={stale}
+              disabled={stale || reconnecting}
               confirming={revoking}
             />
           </div>
         </article>
       })}
-    </div> : <div className="cn-empty-row">No machines have access.</div>}
+    </div> : sentOffers.length || !connectionsShown ? null : <div className="cn-empty-row">No machines have access.</div>}
   </section>
 }
 
@@ -731,9 +901,15 @@ export default function App({ appId, token }) {
   const [accessCommand, setAccessCommand] = useState('')
   const [sharingOpen, setSharingOpen] = useState(false)
   const [revokeNotice, setRevokeNotice] = useState(null)
+  // A reconnect waiting to be checked against the refreshed outbound list.
+  const [reconnectCheck, setReconnectCheck] = useState(null)
+  const reconnectGeneration = useRef({})
   // Any next action, in any section, supersedes the last revoke's note.
   const clearRevokeNotice = useCallback(() => setRevokeNotice(null), [])
   const [accessAgent, setAccessAgent] = useState(false)
+  const [grantMode, setGrantMode] = useState('handle')
+  const [accessHandle, setAccessHandle] = useState('')
+  const [reconnectSupported, setReconnectSupported] = useState(true)
   const readySignalled = useRef(false)
   const action = useAction({ onStart: clearRevokeNotice })
   const pending = key => action.pending.includes(key)
@@ -751,9 +927,42 @@ export default function App({ appId, token }) {
     interval: items => pairing || items.some(host => host.busy) ? 1500 : 5000,
   })
   const outbound = usePolledList('/api/connect/outbound', 'connections', 'Shared access', headers, { poll: onMachines })
+  // Platforms without handle offers answer a bare 404; Connect then offers only
+  // the pasted command. A first load that failed or hasn't landed yet keeps
+  // the option, paused until the list loads.
+  const offers = usePolledList('/api/connect/offers', 'received', 'Access offers', headers, { poll: onMachines })
+  const offersSupported = offers.status !== 'unsupported'
+  // The endpoint has two independent lists. A response with only `received`
+  // is not an authoritative empty `sent` list (nor safe to render as one).
+  const offersShapeValid = Array.isArray(offers.data?.received) && Array.isArray(offers.data?.sent)
+  const offersReady = offers.status === 'ready' && offersShapeValid
+  const lastValidOffers = useRef(null)
+  if (offersShapeValid) lastValidOffers.current = offers.data
+  const offersData = offersShapeValid ? offers.data : lastValidOffers.current
+  const offersShown = (offers.status === 'ready' || offers.status === 'stale') && Boolean(offersData)
+  const receivedOffers = offersShown ? (offersShapeValid ? offers.items : offersData.received) : []
+  // An offer answer the offers list may not show yet. Sending or answering an
+  // offer again waits for a read made after it, so nothing goes out twice;
+  // withdrawing stays independent. See settleOffers.
+  const [offersCheck, setOffersCheck] = useState(null)
+  const [withdrawChecks, setWithdrawChecks] = useState({})
+  const awaitingOfferRead = check => !offersReady || check.items === offers.items || check.data === offers.data
+  const offersSettling = Boolean(offersCheck) && awaitingOfferRead(offersCheck)
+  const settlingWithdrawIds = Object.keys(withdrawChecks).filter(id => awaitingOfferRead(withdrawChecks[id]))
+  useEffect(() => {
+    if (!offersReady) return
+    setWithdrawChecks(current => {
+      const live = Object.fromEntries(Object.entries(current).filter(([, check]) => check.items === offers.items || check.data === offers.data))
+      return Object.keys(live).length === Object.keys(current).length ? current : live
+    })
+  }, [offers.items, offers.data, offersReady])
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
+  const outboundShown = outbound.status === 'ready' || outboundStale
+  // Sent offers come from the offers list alone, so they show (and can be
+  // withdrawn) whatever state the machines list is in.
+  const sentOffers = offersShown ? offersData.sent : []
 
   const selectTab = tab => {
     if (tab === activeTab) return
@@ -772,7 +981,7 @@ export default function App({ appId, token }) {
     ;(next === 'machines' ? machinesTab : sharedTab).current?.focus()
   }
 
-  const notices = [hosts, outbound].filter(list => list.notice)
+  const notices = [hosts, outbound, ...(offersSupported ? [offers] : [])].filter(list => list.notice)
   const noticeTitles = notices.map(list => list.notice.title).join('\n')
   useEffect(() => {
     for (const title of noticeTitles.split('\n').filter(Boolean)) {
@@ -968,9 +1177,25 @@ export default function App({ appId, token }) {
     setAccessLabel('')
     setAccessCommand('')
     setAccessAgent(false)
+    setAccessHandle('')
   }
 
-  const grantOutboundAccess = () => action.run('grant-access', async () => {
+  // The handlers check the same rule as the buttons, against this render's
+  // draft, so nothing hidden or changed since it showed is ever sent.
+  const grantDraft = {
+    byHandle: offersSupported && grantMode === 'handle',
+    connectionsShown: outboundShown,
+    stale: outboundStale,
+    offersPaused: !offersReady || offersSettling,
+    pending: action.pending,
+    handle: accessHandle,
+    label: accessLabel,
+    command: accessCommand,
+    agent: accessAgent,
+    agentSupported: outbound.data?.agent_access === true,
+  }
+
+  const grantOutboundAccess = () => grantReady({ ...grantDraft, via: 'command' }) && action.run('grant-access', async () => {
     const response = await fetch('/api/connect/outbound', {
       method: 'POST',
       headers: headers({ 'Content-Type': 'application/json' }),
@@ -979,7 +1204,7 @@ export default function App({ appId, token }) {
     if (!response.ok) throw await serverError(response)
     closeSharing()
     window.mobius.signal('item_created', { type: 'outbound_access' })
-    await outbound.reload()
+    outbound.reload()
   }, 'Couldn’t grant access.')
 
   const setOutboundAgent = (connection, agent) => action.run(`agent:${connection.id}`, async () => {
@@ -992,10 +1217,167 @@ export default function App({ appId, token }) {
     await outbound.reload()
   }, 'Couldn’t change full access.')
 
+  // Say only what a list read after the reconnect shows. A list kept from an
+  // older refresh, a superseded refresh whose newer one hasn't landed, or a
+  // local change since can't prove what happened, so it stays unconfirmed.
+  useEffect(() => {
+    if (!reconnectCheck) return
+    setReconnectCheck(null)
+    const { label, before } = reconnectCheck
+    // The list shows a read's own items only until a local change; a read
+    // committed after the reconnect's refresh began has items other than `before`.
+    const observed = outbound.status === 'ready'
+      && outbound.items === outbound.data?.connections
+      && outbound.items !== before.items
+    const now = outbound.items.find(item => item.id === reconnectCheck.id)
+    if (!observed) {
+      setRevokeNotice(`Couldn’t confirm that ${label} reconnected. Its status shows here once the list refreshes.`)
+    } else if (!now) {
+      // Gone from the list says only that; it may have reconnected first.
+      setRevokeNotice(`${label} is no longer listed here, so Connect can’t show whether it reconnected.`)
+    } else if (!now.online && ['error', 'ended'].includes(now.status)) {
+      setRevokeNotice(`${label} still shows as stopped. Its status updates here as the list refreshes; if it stays stopped, try Reconnect again or remove it.`)
+    }
+  }, [reconnectCheck, outbound.items, outbound.status])
+
+  // The framework's bare answer for a route this Möbius doesn't have.
+  const missingRoute = async response => {
+    const refusal = await serverError(response)
+    return response.status === 405 || (response.status === 404 && refusal.message === 'Not Found') ? null : refusal
+  }
+
+  // A lost or failed answer (no response, or a 5xx) leaves an offer's outcome
+  // unknown. The polled list, refreshed in sequence, is then the only thing
+  // shown; nothing is matched against it to guess what happened.
+  const unknownOutcome = async (response, message) => {
+    const reason = response ? (await serverError(response)).message : ''
+    return new ServerError(reason ? `${message} Möbius said: ${reason}` : message)
+  }
+
+  // An offer action's own answer decides its result, at once; the lists
+  // refresh on their own and never hold it. The local change (a no-op unless
+  // given) drops older offer reads still out and marks the list as it stood,
+  // so offersSettling holds until a read made after this answer lands.
+  const settleOffers = (change = items => items, withdrawnId = null) => {
+    const before = { data: offers.data }
+    offers.update(items => (before.items = change(items)))
+    setOffersCheck(before)
+    // Bind this offer to the revision made at settlement, not to the list
+    // visible when its DELETE began. An intervening poll may have replaced it.
+    if (withdrawnId) setWithdrawChecks(current => ({ ...current, [withdrawnId]: before }))
+    offers.reload()
+  }
+
+  const sendAccessOffer = () => grantReady({ ...grantDraft, via: 'handle' }) && action.run('send-offer', async () => {
+    const who = `@${accessHandle.trim().replace(/^@/, '')}`
+    const response = await fetch('/api/connect/offers', {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ handle: accessHandle.trim(), agent: accessAgent }),
+    }).catch(() => null)
+    if (response && !response.ok && response.status < 500) {
+      const refusal = await missingRoute(response)
+      if (refusal) throw refusal
+      setGrantMode('command')
+      throw new ServerError('This Möbius can’t send offers by @handle yet. Paste their command instead, or update Möbius.')
+    }
+    const sent = response?.ok ? await response.json().catch(() => null) : null
+    const outcome = sent && SENT_OUTCOME.get(sent.status)
+    const sentTo = sent?.handle ? `@${sent.handle}` : who
+    settleOffers()
+    outbound.reload()
+    if (!outcome) {
+      throw await unknownOutcome(response?.ok ? null : response, `Couldn’t confirm whether the offer to ${who} was sent. Check the offers listed below before sending it again.`)
+    }
+    closeSharing()
+    setRevokeNotice(response.status === 202
+      ? `Their Möbius didn’t confirm the offer to ${sentTo} yet. It may still arrive. Until they accept, you can withdraw it below; after that, end their access ${REVOKE_THERE} instead.`
+      : outcome(sentTo))
+  }, 'Couldn’t send the offer.')
+
+  // Withdrawing only cancels a waiting offer, and the platform answers the
+  // same whether or not they had already accepted it. So it never says access
+  // ended: a gone offer may now be access, which only Revoke removes.
+  const withdrawAccessOffer = offer => action.run(`withdraw:${offer.id}`, async () => {
+    const who = `@${offer.handle}`
+    const response = await fetch(`/api/connect/offers/sent/${offer.id}`, { method: 'DELETE', headers: headers() }).catch(() => null)
+    const answered = response && response.status < 500
+    // Null for a missing route; a 404 with the platform's own reason means it's already gone.
+    const refusal = answered && !response.ok ? await missingRoute(response) : undefined
+    if (refusal && response.status !== 404) throw refusal
+    // Only the offers list decides what's shown here. The machines list is
+    // refreshed too, since an accepted offer appears there, but never awaited:
+    // a slow or failing machines list must not hold the withdraw's answer.
+    outbound.reload()
+    settleOffers(items => items, offer.id)
+    if (refusal === null) throw new ServerError('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.')
+    if (!answered) {
+      throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE} once that list loads.`)
+    }
+    setRevokeNotice(`The offer to ${who} is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE}.`)
+  }, 'Couldn’t withdraw the offer.')
+
+  const acceptAccessOffer = offer => action.run(`accept:${offer.id}`, async () => {
+    const response = await fetch(`/api/connect/offers/received/${offer.id}/accept`, { method: 'POST', headers: headers() }).catch(() => null)
+    if (response && !response.ok && response.status < 500) {
+      const refusal = await missingRoute(response)
+      throw refusal || new ServerError('This Möbius can’t accept offers yet. Update Möbius to accept it.')
+    }
+    // Only the platform's saved state says it was accepted; a lost answer may
+    // still have added the machine.
+    const accepted = (response?.ok ? await response.json().catch(() => null) : null)?.status === 'accepted'
+    // An accepted offer leaves the list now; Machines shows it once it loads.
+    settleOffers(accepted ? items => items.filter(item => item.id !== offer.id) : undefined)
+    hosts.reload()
+    if (!accepted) {
+      throw await unknownOutcome(response?.ok ? null : response, `Couldn’t confirm that @${offer.from_handle}’s offer was accepted. Check Machines you control before answering it again.`)
+    }
+  }, `Couldn’t accept @${offer.from_handle}’s offer.`)
+
+  const declineAccessOffer = offer => action.run(`decline:${offer.id}`, async () => {
+    const response = await fetch(`/api/connect/offers/received/${offer.id}/decline`, { method: 'POST', headers: headers() }).catch(() => null)
+    const answered = response && response.status < 500
+    // Null for a missing route; a 404 with the platform's own reason means it's already gone.
+    const refusal = answered && !response.ok ? await missingRoute(response) : undefined
+    if (refusal && response.status !== 404) throw refusal
+    settleOffers(answered && refusal !== null ? items => items.filter(item => item.id !== offer.id) : undefined)
+    if (refusal === null) throw new ServerError('This Möbius can’t decline offers yet. Update Möbius to decline it.')
+    if (!answered) throw await unknownOutcome(response, `Couldn’t confirm that @${offer.from_handle}’s offer was declined.`)
+  }, 'Couldn’t decline the offer.')
+
+  const reconnectOutboundAccess = connection => action.run(`reconnect:${connection.id}`, async () => {
+    const response = await fetch(`/api/connect/outbound/${connection.id}/reconnect`, { method: 'POST', headers: headers() })
+    if (!response.ok) {
+      // A Möbius without this route answers with the framework's bare 404 or
+      // 405, not a reason; stop offering an action it can't perform.
+      const refusal = await missingRoute(response)
+      if (refusal) throw refusal
+      setReconnectSupported(false)
+      throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
+    }
+    // The sequenced list stays the only source of what's shown. Mark the list
+    // as it stands when the refresh begins (this no-op change also drops any
+    // older read still out), so the check below can tell a read made after
+    // the reconnect from one made before it.
+    const before = {}
+    outbound.update(items => {
+      before.items = items
+      return items
+    })
+    // The POST's answer, not a possibly hung list read, releases this action.
+    // A newer poll can independently show the running service (and Revoke).
+    const generation = (reconnectGeneration.current[connection.id] || 0) + 1
+    reconnectGeneration.current[connection.id] = generation
+    outbound.reload().then(() => {
+      if (generation === reconnectGeneration.current[connection.id]) setReconnectCheck({ id: connection.id, label: connection.label, before })
+    })
+  }, `Couldn’t reconnect ${connection.label}.`)
+
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {
     const response = await fetch(`/api/connect/outbound/${connection.id}`, { method: 'DELETE', headers: headers() })
     if (!response.ok && response.status !== 404) throw await serverError(response)
     const result = response.ok ? await response.json().catch(() => null) : null
+    reconnectGeneration.current[connection.id] = (reconnectGeneration.current[connection.id] || 0) + 1
     setConfirmation(null)
     // Access always ends here; only the other Möbius's own record may lag.
     setRevokeNotice(result?.remote_notified === false
@@ -1024,6 +1406,9 @@ export default function App({ appId, token }) {
           <strong>{list.notice.title}</strong>
           {list.notice.message}{list.status === 'stale' ? ' Showing the last successful list; remote actions are paused until it refreshes.' : ''}
         </div>)}
+        {offers.status === 'ready' && !offersShapeValid ? <div className="cn-message cn-notice" role="status">
+          Access offers returned an incomplete list. Showing the last valid offers, if available; offer changes are paused until it refreshes.
+        </div> : null}
       </div>
 
       {hosts.status === 'loading' ? <div className="cn-loading" role="status">Loading Connect…</div> : null}
@@ -1033,7 +1418,14 @@ export default function App({ appId, token }) {
         <button className="cn-tab" type="button" role="tab" id="cn-tab-shared" ref={sharedTab} tabIndex={onMachines ? -1 : 0} aria-controls="cn-panel-shared" aria-selected={!onMachines} onClick={() => selectTab('shared')}>Shared Möbius{onMachines && directory.unread > 0 ? <span className="cn-tab-badge" aria-label={`${directory.unread} unread invitations`}>{directory.unread}</span> : null}</button>
       </div>
       <div className="cn-tab-panel" id="cn-panel-machines" role="tabpanel" aria-labelledby="cn-tab-machines" hidden={!onMachines}>
-      {hosts.status === 'ready' || machinesStale ? <section className="cn-section cn-section-first" aria-labelledby="cn-machines">
+      <ReceivedOffers
+        offers={receivedOffers}
+        pending={action.pending}
+        stale={!offersReady || offersSettling}
+        onAccept={acceptAccessOffer}
+        onDecline={declineAccessOffer}
+      />
+      {hosts.status === 'ready' || machinesStale ? <section className={`cn-section${receivedOffers.length ? '' : ' cn-section-first'}`} aria-labelledby="cn-machines">
         <div className="cn-section-head">
           <div className="cn-section-heading">
             <h2 className="cn-secttitle" id="cn-machines">Machines you control</h2>
@@ -1126,15 +1518,16 @@ export default function App({ appId, token }) {
         </div> : <div className="cn-empty-row">No machines added.</div>}
       </section> : null}
 
-      {outbound.status === 'ready' || outboundStale ? <OutboundAccess
+      {outboundShown || sentOffers.length || revokeNotice ? <OutboundAccess
         connections={outbound.items}
+        connectionsShown={outboundShown}
         stale={outboundStale}
         revokeNotice={revokeNotice}
         open={sharingOpen}
         label={accessLabel}
         command={accessCommand}
         agent={accessAgent}
-        agentSupported={outbound.data?.agent_access === true}
+        agentSupported={grantDraft.agentSupported}
         pending={action.pending}
         confirmingId={confirmation?.kind === 'revoke' ? confirmation.id : null}
         onOpen={() => setSharingOpen(true)}
@@ -1147,6 +1540,19 @@ export default function App({ appId, token }) {
         onConfirm={id => setConfirmation({ kind: 'revoke', id })}
         onKeep={() => setConfirmation(null)}
         onRevoke={revokeOutboundAccess}
+        onReconnect={reconnectOutboundAccess}
+        reconnectSupported={reconnectSupported}
+        handleSupported={offersSupported}
+        mode={grantMode}
+        handle={accessHandle}
+        sentOffers={sentOffers}
+        offersPaused={!offersReady}
+        offersSettling={offersSettling}
+        settlingWithdrawIds={settlingWithdrawIds}
+        onMode={setGrantMode}
+        onHandle={setAccessHandle}
+        onSendOffer={sendAccessOffer}
+        onWithdrawOffer={withdrawAccessOffer}
       /> : null}
       </div>
       <div className="cn-tab-panel cn-shared-panel" id="cn-panel-shared" role="tabpanel" aria-labelledby="cn-tab-shared" hidden={onMachines}>

@@ -136,7 +136,7 @@ test('a reconnect the refreshed list still shows stopped says so instead of succ
   }))
   try {
     await page.getByRole('button', { name: 'Reconnect' }).click()
-    await page.getByText('Laptop is still stopped. Try Reconnect again, or remove it and grant access again.').waitFor()
+    await page.getByText('Laptop still shows as stopped. Its status updates here as the list refreshes; if it stays stopped, try Reconnect again or remove it.').waitFor()
     await page.getByText('Stopped', { exact: true }).waitFor()
   } finally { await browser.close() }
 })
@@ -272,5 +272,105 @@ test('an accept whose answer was lost refreshes and does not claim success', asy
     await page.getByRole('button', { name: 'Accept' }).click()
     await page.getByText('Couldn’t confirm that @ana’s offer was accepted. Check Machines you control before answering it again.').waitFor()
     assert.ok(count('GET', '/api/connect/hosts') >= 2)
+  } finally { await browser.close() }
+})
+
+// An outbound read can be held, so it lands after later changes as a delayed
+// response would. It answers the list as it was when asked, or with `late`,
+// as it is when released.
+function heldOutbound(connections, write) {
+  const gate = { hold: false, late: false, release: null }
+  const snapshot = () => ({ connections: connections.map(item => ({ ...item })), agent_access: true })
+  const answer = async request => {
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') {
+      let body = snapshot()
+      if (gate.hold) {
+        gate.hold = false
+        await new Promise(resolve => { gate.release = resolve })
+        if (gate.late) body = snapshot()
+      }
+      return { body }
+    }
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
+    return write(request)
+  }
+  return { gate, answer }
+}
+
+test('a delayed reconnect read never brings back a machine removed meanwhile', async () => {
+  const connections = [
+    { id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' },
+    { id: 'o_2', label: 'Desktop', target: 'b.example.test', online: true, status: 'active' },
+  ]
+  const { gate, answer } = heldOutbound(connections, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      connections[0] = { ...connections[0], online: true, status: 'active' }
+      gate.hold = true
+      return { body: { ok: true } }
+    }
+    if (request.method === 'DELETE' && request.path === '/api/connect/outbound/o_2') {
+      connections.splice(1, 1)
+      return { body: { ok: true } }
+    }
+  })
+  const { browser, page } = await open(script, answer)
+  try {
+    const laptop = page.locator('article', { hasText: 'Laptop' })
+    await laptop.getByRole('button', { name: 'Reconnect' }).click()
+    await page.waitForFunction(() => document.body.textContent.includes('Reconnecting…'))
+    // Removal of the machine being reconnected waits for the reconnect.
+    assert.equal(await laptop.getByRole('button', { name: 'Remove access' }).isDisabled(), true)
+    while (!gate.release) await page.waitForTimeout(20)
+
+    // Another machine is removed while the reconnect's read is still out.
+    const desktop = page.locator('article', { hasText: 'Desktop' })
+    await desktop.getByRole('button', { name: 'Revoke access' }).click()
+    await desktop.getByRole('button', { name: 'Confirm revoke' }).click()
+    await page.getByText('Desktop', { exact: true }).waitFor({ state: 'detached' })
+
+    gate.release()
+    await page.getByRole('button', { name: 'Reconnect' }).or(page.getByText('Service running', { exact: true })).first().waitFor()
+    await page.waitForTimeout(300)
+    assert.equal(await page.getByText('Desktop', { exact: true }).count(), 0)
+  } finally { await browser.close() }
+})
+
+test('a reconnect whose machine was removed elsewhere says so and does not show it', async () => {
+  const connections = [{ id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' }]
+  const { gate, answer } = heldOutbound(connections, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      Object.assign(gate, { hold: true, late: true })
+      return { body: { ok: true } }
+    }
+  })
+  const { browser, page } = await open(script, answer)
+  try {
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    while (!gate.release) await page.waitForTimeout(20)
+    // Removed from another device before the delayed read is answered.
+    connections.splice(0, 1)
+    gate.release()
+    await page.getByText('Laptop is no longer listed, so it wasn’t reconnected.').waitFor()
+    assert.equal(await page.getByText('Laptop', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('Service running', { exact: true }).count(), 0)
+  } finally { await browser.close() }
+})
+
+test('a reconnect whose refresh fails does not claim it worked', async () => {
+  const connections = [{ id: 'o_1', label: 'Laptop', target: 'a.example.test', online: false, status: 'error' }]
+  let down = false
+  const { answer } = heldOutbound(connections, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      down = true
+      return { body: { ok: true } }
+    }
+  })
+  const { browser, page } = await open(script, request => (
+    down && request.method === 'GET' && request.path === '/api/connect/outbound' ? { status: 503 } : answer(request)
+  ))
+  try {
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    await page.getByText('Couldn’t confirm that Laptop reconnected. Its status shows here once the list refreshes.').waitFor()
+    assert.equal(await page.getByText('Service running', { exact: true }).count(), 0)
   } finally { await browser.close() }
 })

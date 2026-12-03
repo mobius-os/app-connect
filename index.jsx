@@ -498,7 +498,7 @@ function OutboundAccess({
             {stopped && reconnectSupported && !confirming ? <button
               className="cn-btn cn-btn-ghost cn-btn-sm"
               onClick={() => onReconnect(connection)}
-              disabled={stale || reconnecting}
+              disabled={stale || reconnecting || revoking}
             >{reconnecting ? 'Reconnecting…' : 'Reconnect'}</button> : null}
             <InlineActionConfirm
               open={confirming}
@@ -508,7 +508,7 @@ function OutboundAccess({
               onOpen={() => onConfirm(connection.id)}
               onCancel={onKeep}
               onConfirm={() => onRevoke(connection)}
-              disabled={stale}
+              disabled={stale || reconnecting}
               confirming={revoking}
             />
           </div>
@@ -845,6 +845,8 @@ export default function App({ appId, token }) {
   const [accessCommand, setAccessCommand] = useState('')
   const [sharingOpen, setSharingOpen] = useState(false)
   const [revokeNotice, setRevokeNotice] = useState(null)
+  // A reconnect waiting to be checked against the refreshed outbound list.
+  const [reconnectCheck, setReconnectCheck] = useState(null)
   // Any next action, in any section, supersedes the last revoke's note.
   const clearRevokeNotice = useCallback(() => setRevokeNotice(null), [])
   const [accessAgent, setAccessAgent] = useState(false)
@@ -1113,6 +1115,22 @@ export default function App({ appId, token }) {
     await outbound.reload()
   }, 'Couldn’t change full access.')
 
+  // Say only what the shown list confirms: a list kept from an older refresh,
+  // or one superseded by a later change, can't prove the reconnect worked.
+  useEffect(() => {
+    if (!reconnectCheck) return
+    setReconnectCheck(null)
+    const now = outbound.items.find(item => item.id === reconnectCheck.id)
+    const { label } = reconnectCheck
+    if (outbound.status !== 'ready') {
+      setRevokeNotice(`Couldn’t confirm that ${label} reconnected. Its status shows here once the list refreshes.`)
+    } else if (!now) {
+      setRevokeNotice(`${label} is no longer listed, so it wasn’t reconnected.`)
+    } else if (!now.online && ['error', 'ended'].includes(now.status)) {
+      setRevokeNotice(`${label} still shows as stopped. Its status updates here as the list refreshes; if it stays stopped, try Reconnect again or remove it.`)
+    }
+  }, [reconnectCheck, outbound.items, outbound.status])
+
   // Read the offers again before saying what happened to one: a missing
   // answer or a 404 alone can't say whether it arrived or is gone. Null means
   // the list couldn't be read now.
@@ -1214,16 +1232,10 @@ export default function App({ appId, token }) {
       setReconnectSupported(false)
       throw new ServerError('This Möbius can’t reconnect access yet. Update Möbius, or remove the access and grant it again.')
     }
-    // Only the refreshed list shows whether it actually restarted.
-    const fresh = await loadConnectionList('/api/connect/outbound', 'connections', 'Shared access', headers())
-    if (fresh.ready) outbound.update(() => fresh.items)
-    else await outbound.reload()
-    const now = fresh.items.find(item => item.id === connection.id)
-    if (!fresh.ready) throw new ServerError(`Couldn’t confirm that ${connection.label} reconnected. Its status shows here once the list refreshes.`)
-    if (!now) throw new ServerError(`${connection.label} is no longer listed, so it wasn’t reconnected.`)
-    if (!now.online && ['error', 'ended'].includes(now.status)) {
-      throw new ServerError(`${connection.label} is still stopped. Try Reconnect again, or remove it and grant access again.`)
-    }
+    // The sequenced list stays the only source of what's shown; the check
+    // below reads it once this refresh (or a newer change) has landed.
+    await outbound.reload()
+    setReconnectCheck({ id: connection.id, label: connection.label })
   }, `Couldn’t reconnect ${connection.label}.`)
 
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {

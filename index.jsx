@@ -387,7 +387,7 @@ function grantReady({
 function OutboundAccess({
   connections, connectionsShown = true, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
   onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
-  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false,
+  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false, offersSettling = false,
   onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
   const byHandle = handleSupported && mode === 'handle'
@@ -399,8 +399,9 @@ function OutboundAccess({
   // Sending reads both lists, so either not freshly loaded pauses it. A
   // withdraw only cancels one listed offer, so only the offer list pauses it;
   // the machines list loading, stale or failed never hides or blocks offers.
+  // Nor does an offer answer the list hasn't shown yet; only sending waits.
   const ready = grantReady({
-    via: byHandle ? 'handle' : 'command', byHandle, connectionsShown, stale, offersPaused, pending, handle, label, command, agent, agentSupported,
+    via: byHandle ? 'handle' : 'command', byHandle, connectionsShown, stale, offersPaused: offersPaused || offersSettling, pending, handle, label, command, agent, agentSupported,
   })
   // Full access chosen but no longer offered stays visible so it can be unchecked.
   const agentWithdrawn = agent && !agentSupported
@@ -929,6 +930,11 @@ export default function App({ appId, token }) {
   const offers = usePolledList('/api/connect/offers', 'received', 'Access offers', headers, { poll: onMachines })
   const offersSupported = offers.status !== 'unsupported'
   const offersShown = offers.status === 'ready' || offers.status === 'stale'
+  // An offer answer the offers list may not show yet. Sending or answering an
+  // offer again waits for a read made after it, so nothing goes out twice;
+  // withdrawing stays independent. See settleOffers.
+  const [offersCheck, setOffersCheck] = useState(null)
+  const offersSettling = Boolean(offersCheck) && offers.items === offersCheck.items
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
@@ -1159,7 +1165,7 @@ export default function App({ appId, token }) {
     byHandle: offersSupported && grantMode === 'handle',
     connectionsShown: outboundShown,
     stale: outboundStale,
-    offersPaused: offers.status !== 'ready',
+    offersPaused: offers.status !== 'ready' || offersSettling,
     pending: action.pending,
     handle: accessHandle,
     label: accessLabel,
@@ -1227,6 +1233,17 @@ export default function App({ appId, token }) {
     return new ServerError(reason ? `${message} Möbius said: ${reason}` : message)
   }
 
+  // An offer action's own answer decides its result, at once; the lists
+  // refresh on their own and never hold it. The local change (a no-op unless
+  // given) drops older offer reads still out and marks the list as it stood,
+  // so offersSettling holds until a read made after this answer lands.
+  const settleOffers = (change = items => items) => {
+    const before = {}
+    offers.update(items => (before.items = change(items)))
+    setOffersCheck(before)
+    offers.reload()
+  }
+
   const sendAccessOffer = () => grantReady({ ...grantDraft, via: 'handle' }) && action.run('send-offer', async () => {
     const who = `@${accessHandle.trim().replace(/^@/, '')}`
     const response = await fetch('/api/connect/offers', {
@@ -1243,7 +1260,8 @@ export default function App({ appId, token }) {
     const sent = response?.ok ? await response.json().catch(() => null) : null
     const outcome = sent && SENT_OUTCOME.get(sent.status)
     const sentTo = sent?.handle ? `@${sent.handle}` : who
-    await Promise.all([offers.reload(), outbound.reload()])
+    settleOffers()
+    outbound.reload()
     if (!outcome) {
       throw await unknownOutcome(response?.ok ? null : response, `Couldn’t confirm whether the offer to ${who} was sent. Check the offers listed below before sending it again.`)
     }
@@ -1283,9 +1301,11 @@ export default function App({ appId, token }) {
     }
     // Only the platform's saved state says it was accepted; a lost answer may
     // still have added the machine.
-    const accepted = response?.ok ? await response.json().catch(() => null) : null
-    await Promise.all([offers.reload(), hosts.reload()])
-    if (accepted?.status !== 'accepted') {
+    const accepted = (response?.ok ? await response.json().catch(() => null) : null)?.status === 'accepted'
+    // An accepted offer leaves the list now; Machines shows it once it loads.
+    settleOffers(accepted ? items => items.filter(item => item.id !== offer.id) : undefined)
+    hosts.reload()
+    if (!accepted) {
       throw await unknownOutcome(response?.ok ? null : response, `Couldn’t confirm that @${offer.from_handle}’s offer was accepted. Check Machines you control before answering it again.`)
     }
   }, `Couldn’t accept @${offer.from_handle}’s offer.`)
@@ -1368,7 +1388,7 @@ export default function App({ appId, token }) {
       <ReceivedOffers
         offers={offersShown ? offers.items : []}
         pending={action.pending}
-        stale={offers.status === 'stale'}
+        stale={offers.status === 'stale' || offersSettling}
         onAccept={acceptAccessOffer}
         onDecline={declineAccessOffer}
       />
@@ -1494,6 +1514,7 @@ export default function App({ appId, token }) {
         handle={accessHandle}
         sentOffers={sentOffers}
         offersPaused={offers.status !== 'ready'}
+        offersSettling={offersSettling}
         onMode={setGrantMode}
         onHandle={setAccessHandle}
         onSendOffer={sendAccessOffer}

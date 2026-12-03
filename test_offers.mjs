@@ -21,7 +21,10 @@ const MISSING_ROUTE = { status: 404, body: { detail: 'Not Found' } }
 // Lists answer from `state`; `write` answers everything else.
 function server(state, write = () => undefined) {
   return request => {
-    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: state.hosts || [] } }
+    // `hostsGate` and `offersGate` hold those lists back as `outboundGate` does.
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') {
+      return Promise.resolve(state.hostsGate).then(() => state.hostsDown ? { status: 503 } : { body: { hosts: state.hosts || [] } })
+    }
     if (request.method === 'GET' && request.path === '/api/connect/outbound') {
       // `outboundGate` holds the machines list back; `outboundDown` fails it;
       // `agentAccess: false` stops offering full access.
@@ -29,8 +32,10 @@ function server(state, write = () => undefined) {
         || { body: { connections: state.connections || [], agent_access: state.agentAccess ?? true } })
     }
     if (request.method === 'GET' && request.path === '/api/connect/offers') {
-      if (state.offersDown) return { status: 503 }
-      return state.offers ? { body: state.offers } : { status: 404 }
+      return Promise.resolve(state.offersGate).then(() => {
+        if (state.offersDown) return { status: 503 }
+        return state.offers ? { body: state.offers } : { status: 404 }
+      })
     }
     if (request.method === 'GET' && request.path.startsWith('/api/connect/browser-access')) return { status: 404 }
     return write(request)
@@ -864,3 +869,139 @@ for (const mode of ['handle', 'command']) {
     } finally { await browser.close() }
   })
 }
+
+// A gate that holds every read of a list until it is released.
+function hold() {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  return { gate, release }
+}
+
+const sendButtonDisabled = page => page.getByRole('button', { name: 'Send offer' }).isDisabled()
+
+test('a sent offer reports its answer at once while the lists refresh late, and is not sent twice', async () => {
+  const state = { offers: { sent: [sentView('co_amy', 'amy')], received: [] }, connections: [] }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') {
+      state.offers.sent = [...state.offers.sent, sentView('co_s', 'sue')]
+      return { body: sentView('co_s', 'sue') }
+    }
+    if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_amy') {
+      state.offers.sent = state.offers.sent.filter(item => item.id !== 'co_amy')
+      return { body: { ok: true } }
+    }
+  }))
+  try {
+    await page.getByText('Waiting for @amy to accept in their Connect.').waitFor()
+    const offers = hold()
+    const outbound = hold()
+    state.offersGate = offers.gate
+    state.outboundGate = outbound.gate
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('sue')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    // Both lists are still held: the answer alone reports the result.
+    await page.getByText(/^Offer sent to @sue\./).waitFor({ timeout: 3000 })
+    assert.equal(await page.getByLabel('Their Möbius @handle').count(), 0)
+
+    // Until the offers list shows it, the same offer can't go out again.
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('sue')
+    assert.equal(await sendButtonDisabled(page), true)
+    await page.getByRole('button', { name: 'Send offer' }).click({ force: true })
+    assert.equal(count('POST', '/api/connect/offers'), 1)
+    // Withdrawing a listed offer doesn't wait for the refresh.
+    const withdrawAmy = page.locator('article', { hasText: '@amy' }).getByRole('button', { name: 'Withdraw' })
+    assert.equal(await withdrawAmy.isDisabled(), false)
+
+    offers.release()
+    outbound.release()
+    await page.getByText('Waiting for @sue to accept in their Connect.').waitFor()
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Send offer')?.disabled === false)
+    assert.equal(count('POST', '/api/connect/offers'), 1)
+  } finally { await browser.close() }
+})
+
+test('a sent offer whose answer was lost says so at once, and waits for the offers list before another send', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') {
+      // Delivered, but the answer never arrives; the offers read then fails.
+      state.offers.sent = [sentView('co_l', 'lou')]
+      state.offersDown = true
+      return { abort: true }
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    const outbound = hold()
+    state.outboundGate = outbound.gate
+    await page.getByLabel('Their Möbius @handle').fill('lou')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText('Couldn’t confirm whether the offer to @lou was sent. Check the offers listed below before sending it again.').waitFor({ timeout: 3000 })
+    // A failed offers read keeps sending paused; nothing is sent twice.
+    await page.getByText('Access offers is unavailable').waitFor()
+    assert.equal(await sendButtonDisabled(page), true)
+    assert.equal(count('POST', '/api/connect/offers'), 1)
+
+    state.offersDown = false
+    outbound.release()
+    await page.getByText(/Their Möbius hasn’t confirmed receiving this offer|Waiting for @lou/).first().waitFor({ timeout: 12000 })
+    assert.equal(count('POST', '/api/connect/offers'), 1)
+  } finally { await browser.close() }
+})
+
+test('an accepted offer leaves the list at once while Machines loads late, and is not answered twice', async () => {
+  const state = { offers: { sent: [], received: [receivedView('co_a', 'ana'), receivedView('co_b', 'bea')] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers/received/co_a/accept') {
+      state.offers.received = state.offers.received.filter(item => item.id !== 'co_a')
+      state.hosts = [{ id: 'h1', name: '@ana’s Möbius', paired: true, online: true, platform: 'linux', active_commands: [] }]
+      return { body: receivedView('co_a', 'ana', 'accepted') }
+    }
+  }))
+  try {
+    await page.getByText('@ana offered you control of their Möbius. Accepting adds it to Machines you control.').waitFor()
+    const offers = hold()
+    const hosts = hold()
+    state.offersGate = offers.gate
+    state.hostsGate = hosts.gate
+    await page.locator('article', { hasText: '@ana' }).getByRole('button', { name: 'Accept' }).click()
+    // The platform's accepted answer alone removes it; no error shows.
+    await page.locator('article', { hasText: '@ana’s Möbius' }).waitFor({ state: 'detached', timeout: 3000 })
+    assert.equal(await page.locator('.cn-error').count(), 0)
+    // Another answer waits for the offers list to catch up.
+    assert.equal(await page.locator('article', { hasText: '@bea' }).getByRole('button', { name: 'Accept' }).isDisabled(), true)
+
+    offers.release()
+    hosts.release()
+    await page.getByRole('region', { name: 'Machines you control' }).getByText('@ana’s Möbius').waitFor()
+    assert.equal(await page.locator('article', { hasText: '@bea' }).getByRole('button', { name: 'Accept' }).isDisabled(), false)
+    assert.equal(count('POST', '/api/connect/offers/received/co_a/accept'), 1)
+  } finally { await browser.close() }
+})
+
+test('an accept whose answer was lost says so at once, and its offer waits for the list before another answer', async () => {
+  const state = { offers: { sent: [], received: [receivedView('co_z', 'zed')] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.path === '/api/connect/offers/received/co_z/accept') return { abort: true }
+  }))
+  try {
+    await page.getByText('@zed offered you control of their Möbius. Accepting adds it to Machines you control.').waitFor()
+    const offers = hold()
+    state.offersGate = offers.gate
+    state.hostsDown = true
+    const accept = page.locator('article', { hasText: '@zed' }).getByRole('button', { name: 'Accept' })
+    await accept.click()
+    await page.getByText('Couldn’t confirm that @zed’s offer was accepted. Check Machines you control before answering it again.').waitFor({ timeout: 3000 })
+    assert.equal(await accept.isDisabled(), true)
+    assert.equal(await page.locator('article', { hasText: '@zed' }).getByRole('button', { name: 'Decline' }).isDisabled(), true)
+    await accept.click({ force: true })
+    assert.equal(count('POST', '/api/connect/offers/received/co_z/accept'), 1)
+
+    // Once a later offers read lands, the still-pending offer can be answered.
+    offers.release()
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Accept')?.disabled === false)
+    assert.equal(count('POST', '/api/connect/offers/received/co_z/accept'), 1)
+  } finally { await browser.close() }
+})

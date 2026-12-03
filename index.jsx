@@ -387,7 +387,7 @@ function grantReady({
 function OutboundAccess({
   connections, connectionsShown = true, open, label, command, agent, agentSupported, pending, confirmingId, stale, revokeNotice,
   onOpen, onCancel, onLabel, onCommand, onAgent, onGrant, onConfirm, onKeep, onRevoke, onToggleAgent, onReconnect, reconnectSupported = true,
-  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false, offersSettling = false,
+  handleSupported = false, mode = 'command', handle = '', sentOffers = [], offersPaused = false, offersSettling = false, settlingWithdrawIds = [],
   onMode, onHandle, onSendOffer, onWithdrawOffer,
 }) {
   const byHandle = handleSupported && mode === 'handle'
@@ -508,7 +508,7 @@ function OutboundAccess({
             </span>
           </div>
           <div className="cn-outbound-actions">
-            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={offersPaused || pending.includes(`withdraw:${offer.id}`)}>
+            <button className="cn-btn cn-btn-ghost cn-btn-sm" onClick={() => onWithdrawOffer(offer)} disabled={offersPaused || settlingWithdrawIds.includes(offer.id) || pending.includes(`withdraw:${offer.id}`)}>
               {pending.includes(`withdraw:${offer.id}`) ? 'Withdrawing…' : 'Withdraw'}
             </button>
           </div>
@@ -901,6 +901,7 @@ export default function App({ appId, token }) {
   const [revokeNotice, setRevokeNotice] = useState(null)
   // A reconnect waiting to be checked against the refreshed outbound list.
   const [reconnectCheck, setReconnectCheck] = useState(null)
+  const reconnectGeneration = useRef({})
   // Any next action, in any section, supersedes the last revoke's note.
   const clearRevokeNotice = useCallback(() => setRevokeNotice(null), [])
   const [accessAgent, setAccessAgent] = useState(false)
@@ -934,7 +935,15 @@ export default function App({ appId, token }) {
   // offer again waits for a read made after it, so nothing goes out twice;
   // withdrawing stays independent. See settleOffers.
   const [offersCheck, setOffersCheck] = useState(null)
+  const [withdrawChecks, setWithdrawChecks] = useState({})
   const offersSettling = Boolean(offersCheck) && offers.items === offersCheck.items
+  const settlingWithdrawIds = Object.keys(withdrawChecks).filter(id => withdrawChecks[id] === offers.items)
+  useEffect(() => {
+    setWithdrawChecks(current => {
+      const live = Object.fromEntries(Object.entries(current).filter(([, items]) => items === offers.items))
+      return Object.keys(live).length === Object.keys(current).length ? current : live
+    })
+  }, [offers.items])
   const directory = useSharedDirectory(headers, { onAction: clearRevokeNotice })
   const machinesStale = hosts.status === 'stale'
   const outboundStale = outbound.status === 'stale'
@@ -1183,7 +1192,7 @@ export default function App({ appId, token }) {
     if (!response.ok) throw await serverError(response)
     closeSharing()
     window.mobius.signal('item_created', { type: 'outbound_access' })
-    await outbound.reload()
+    outbound.reload()
   }, 'Couldn’t grant access.')
 
   const setOutboundAgent = (connection, agent) => action.run(`agent:${connection.id}`, async () => {
@@ -1285,7 +1294,8 @@ export default function App({ appId, token }) {
     // refreshed too, since an accepted offer appears there, but never awaited:
     // a slow or failing machines list must not hold the withdraw's answer.
     outbound.reload()
-    await offers.reload()
+    setWithdrawChecks(current => ({ ...current, [offer.id]: offers.items }))
+    settleOffers()
     if (refusal === null) throw new ServerError('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.')
     if (!answered) {
       throw await unknownOutcome(response, `Couldn’t confirm whether the offer to ${who} was withdrawn. If they already accepted it, withdrawing doesn’t remove their access; end it ${REVOKE_THERE} once that list loads.`)
@@ -1316,7 +1326,7 @@ export default function App({ appId, token }) {
     // Null for a missing route; a 404 with the platform's own reason means it's already gone.
     const refusal = answered && !response.ok ? await missingRoute(response) : undefined
     if (refusal && response.status !== 404) throw refusal
-    await offers.reload()
+    settleOffers(answered && refusal !== null ? items => items.filter(item => item.id !== offer.id) : undefined)
     if (refusal === null) throw new ServerError('This Möbius can’t decline offers yet. Update Möbius to decline it.')
     if (!answered) throw await unknownOutcome(response, `Couldn’t confirm that @${offer.from_handle}’s offer was declined.`)
   }, 'Couldn’t decline the offer.')
@@ -1340,14 +1350,20 @@ export default function App({ appId, token }) {
       before.items = items
       return items
     })
-    await outbound.reload()
-    setReconnectCheck({ id: connection.id, label: connection.label, before })
+    // The POST's answer, not a possibly hung list read, releases this action.
+    // A newer poll can independently show the running service (and Revoke).
+    const generation = (reconnectGeneration.current[connection.id] || 0) + 1
+    reconnectGeneration.current[connection.id] = generation
+    outbound.reload().then(() => {
+      if (generation === reconnectGeneration.current[connection.id]) setReconnectCheck({ id: connection.id, label: connection.label, before })
+    })
   }, `Couldn’t reconnect ${connection.label}.`)
 
   const revokeOutboundAccess = connection => action.run(`revoke:${connection.id}`, async () => {
     const response = await fetch(`/api/connect/outbound/${connection.id}`, { method: 'DELETE', headers: headers() })
     if (!response.ok && response.status !== 404) throw await serverError(response)
     const result = response.ok ? await response.json().catch(() => null) : null
+    reconnectGeneration.current[connection.id] = (reconnectGeneration.current[connection.id] || 0) + 1
     setConfirmation(null)
     // Access always ends here; only the other Möbius's own record may lag.
     setRevokeNotice(result?.remote_notified === false
@@ -1515,6 +1531,7 @@ export default function App({ appId, token }) {
         sentOffers={sentOffers}
         offersPaused={offers.status !== 'ready'}
         offersSettling={offersSettling}
+        settlingWithdrawIds={settlingWithdrawIds}
         onMode={setGrantMode}
         onHandle={setAccessHandle}
         onSendOffer={sendAccessOffer}

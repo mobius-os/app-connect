@@ -151,6 +151,42 @@ test('a stopped access offers Reconnect and shows the refreshed running state', 
   } finally { await browser.close() }
 })
 
+test('a newer running poll enables Revoke while an older reconnect read hangs', async () => {
+  let running = false
+  let reads = 0
+  let held = false
+  const { browser, page, count } = await open(script, request => {
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
+    if (request.method === 'GET' && request.path === '/api/connect/offers') return { status: 404 }
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') {
+      reads += 1
+      if (running && !held) {
+        held = true
+        return new Promise(() => {})
+      }
+      return { body: { connections: [{ id: 'o_1', label: 'Laptop', online: running, status: running ? 'active' : 'error' }], agent_access: true } }
+    }
+    if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') {
+      running = true
+      return { body: { ok: true } }
+    }
+    if (request.method === 'DELETE' && request.path === '/api/connect/outbound/o_1') return { body: { ok: true } }
+  })
+  try {
+    await page.getByRole('button', { name: 'Reconnect' }).click()
+    for (let i = 0; i < 250 && !held; i++) await page.waitForTimeout(20)
+    assert.equal(held, true)
+    // Hide and show Machines to trigger an independent, newer list read.
+    await page.getByRole('tab', { name: /Shared Möbius/ }).click()
+    await page.getByRole('tab', { name: 'Machines' }).click()
+    await page.getByText('Service running', { exact: true }).waitFor()
+    assert.ok(reads >= 3)
+    await page.getByRole('button', { name: 'Revoke access' }).click()
+    await page.getByRole('button', { name: 'Confirm revoke' }).click()
+    assert.equal(count('DELETE', '/api/connect/outbound/o_1'), 1)
+  } finally { await browser.close() }
+})
+
 test('a reconnect the refreshed list still shows stopped says so instead of succeeding', async () => {
   const { browser, page } = await open(script, stoppedAccess(request => {
     if (request.method === 'POST' && request.path === '/api/connect/outbound/o_1/reconnect') return { body: { id: 'o_1', online: true } }
@@ -231,6 +267,24 @@ test('a withdraw the platform answered is reported even when the list cannot ref
     // The kept offer list is stale, so offer actions wait for a fresh one.
     assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
     await page.getByText(/Offer changes are paused until they refresh/).waitFor()
+  } finally { await browser.close() }
+})
+
+test('a withdrawn offer unlocks on DELETE but cannot be withdrawn twice before its list refreshes', async () => {
+  const state = { offers: { sent: [sentView('co_w', 'bob')], received: [] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_w') return { body: { ok: true } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Withdraw' }).waitFor()
+    const offers = hold()
+    state.offersGate = offers.gate
+    await page.getByRole('button', { name: 'Withdraw' }).click()
+    await page.getByText('The offer to @bob is no longer waiting.', { exact: false }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
+    await page.getByRole('button', { name: 'Withdraw' }).click({ force: true })
+    assert.equal(count('DELETE', '/api/connect/offers/sent/co_w'), 1)
+    offers.release()
   } finally { await browser.close() }
 })
 
@@ -429,6 +483,22 @@ test('a decline of an offer that is already gone just removes it', async () => {
   } finally { await browser.close() }
 })
 
+test('a decline answer removes its offer without waiting for a held offers read', async () => {
+  const state = { offers: { sent: [], received: [receivedView('co_h', 'ana')] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers/received/co_h/decline') return { body: { ok: true } }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Decline' }).waitFor()
+    const offers = hold()
+    state.offersGate = offers.gate
+    await page.getByRole('button', { name: 'Decline' }).click()
+    await page.getByRole('heading', { name: 'Access offered to you' }).waitFor({ state: 'detached' })
+    assert.equal(count('POST', '/api/connect/offers/received/co_h/decline'), 1)
+    offers.release()
+  } finally { await browser.close() }
+})
+
 test('an accept whose answer was lost refreshes and does not claim success', async () => {
   const state = { offers: { sent: [], received: [{ id: 'co_9', from_handle: 'ana', agent: false, status: 'pending' }] } }
   const { browser, page, count } = await open(script, server(state, request => {
@@ -492,10 +562,9 @@ test('a delayed reconnect read never brings back a machine removed meanwhile', a
   try {
     const laptop = page.locator('article', { hasText: 'Laptop' })
     await laptop.getByRole('button', { name: 'Reconnect' }).click()
-    await page.waitForFunction(() => document.body.textContent.includes('Reconnecting…'))
-    // Removal of the machine being reconnected waits for the reconnect.
-    assert.equal(await laptop.getByRole('button', { name: 'Remove access' }).isDisabled(), true)
     await heldRead(page, gate)
+    // The POST settled: a hung reconciliation read must not hold its action lock.
+    assert.equal(await laptop.getByRole('button', { name: 'Remove access' }).isDisabled(), false)
 
     // Another machine is removed while the reconnect's read is still out.
     const desktop = page.locator('article', { hasText: 'Desktop' })
@@ -667,6 +736,25 @@ test('a pasted grant being connected keeps its draft until it is answered', asyn
     await page.getByText('Kim', { exact: true }).waitFor()
     assert.equal(await page.locator('.cn-access-form').count(), 0)
     assert.equal(count('POST', '/api/connect/offers'), 0)
+  } finally { await browser.close() }
+})
+
+test('a pasted grant closes its draft on POST even if its outbound read hangs', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  const { answer, release } = heldWrite(state, '/api/connect/outbound')
+  const { browser, page, count } = await open(script, answer)
+  try {
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByRole('button', { name: 'Paste command' }).click()
+    await page.getByLabel('Name').fill('Kim')
+    await page.getByLabel('Connect command').fill('curl https://kim.example.test | sh')
+    const outbound = hold()
+    state.outboundGate = outbound.gate
+    await page.getByRole('button', { name: 'Grant access' }).last().click()
+    release()
+    await page.locator('.cn-access-form').waitFor({ state: 'detached' })
+    assert.equal(count('POST', '/api/connect/outbound'), 1)
+    outbound.release()
   } finally { await browser.close() }
 })
 

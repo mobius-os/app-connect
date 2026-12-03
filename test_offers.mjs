@@ -7,6 +7,16 @@ const script = await bundle(`
   createRoot(document.getElementById('root')).render(<App appId={42} token="fixture"/>)
 `)
 
+// The platform's own answer shapes (backend/app/routes/connect_offers.py).
+const sentView = (id, handle, status = 'pending', agent = false) => ({
+  id, handle, agent, status, delivered_to: 'their.example.test', created_at: 1, expires_at: 4102444800,
+})
+const receivedView = (id, fromHandle, status = 'pending', agent = false) => ({
+  id, from_handle: fromHandle, from_host: 'their.example.test', agent, status, received_at: 1, expires_at: 4102444800,
+})
+const GONE_OFFER = { status: 404, body: { detail: 'No such access offer.' } }
+const MISSING_ROUTE = { status: 404, body: { detail: 'Not Found' } }
+
 // Lists answer from `state`; `write` answers everything else.
 function server(state, write = () => undefined) {
   return request => {
@@ -26,7 +36,7 @@ test('granting by @handle sends an offer, lists it as waiting, and withdraws it'
   const { browser, page, requests } = await open(script, server(state, request => {
     if (request.method === 'POST' && request.path === '/api/connect/offers') {
       state.offers.sent = [{ id: 'co_1', handle: 'bob', agent: true, status: 'pending' }]
-      return { body: { id: 'co_1', handle: 'bob', agent: true, status: 'pending' } }
+      return { body: sentView('co_1', 'bob', 'pending', true) }
     }
     if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_1') {
       state.offers.sent = []
@@ -59,7 +69,7 @@ test('an offer received from @handle can be accepted into Machines you control',
     if (request.method === 'POST' && request.path === '/api/connect/offers/received/co_2/accept') {
       state.offers.received = []
       state.hosts = [{ id: 'h1', name: '@ana’s Möbius', paired: true, online: true, platform: 'linux', active_commands: [] }]
-      return { body: { id: 'co_2', status: 'accepted' } }
+      return { body: receivedView('co_2', 'ana', 'accepted', true) }
     }
   }))
   try {
@@ -196,7 +206,7 @@ test('withdrawing an offer whose access already exists never says that access en
   } finally { await browser.close() }
 })
 
-test('a withdraw whose lists cannot be refreshed reports an unknown outcome', async () => {
+test('a withdraw the platform answered is reported even when the list cannot refresh', async () => {
   const state = { offers: { sent: [{ id: 'co_6', handle: 'bob', agent: false, status: 'pending' }], received: [] } }
   const { browser, page } = await open(script, server(state, request => {
     if (request.method === 'DELETE' && request.path === '/api/connect/offers/sent/co_6') {
@@ -206,34 +216,134 @@ test('a withdraw whose lists cannot be refreshed reports an unknown outcome', as
   }))
   try {
     await page.getByRole('button', { name: 'Withdraw' }).click()
-    await page.getByText('Couldn’t confirm whether the offer to @bob was withdrawn. If they already accepted it, revoke their access below once the list refreshes.').waitFor()
-    assert.equal(await page.getByText(/no longer waiting/).count(), 0)
+    await page.getByText('The offer to @bob is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
     // The kept offer list is stale, so offer actions wait for a fresh one.
     assert.equal(await page.getByRole('button', { name: 'Withdraw' }).isDisabled(), true)
     await page.getByText(/Offer changes are paused until they refresh/).waitFor()
   } finally { await browser.close() }
 })
 
-test('a sent offer whose answer was lost is shown only once the refreshed list has it', async () => {
-  const state = { offers: { sent: [], received: [] } }
-  let listed = false
-  const { browser, page } = await open(script, server(state, request => {
-    if (request.method === 'POST' && request.path === '/api/connect/offers') {
-      if (listed) state.offers.sent = [{ id: 'co_7', handle: 'cyd', agent: false, status: 'pending' }]
-      return { abort: true }
-    }
+test('a sent offer whose answer was lost stays unknown, never matched by handle', async () => {
+  // An older offer to the same handle is already waiting.
+  const state = { offers: { sent: [sentView('co_old', 'cyd')], received: [] } }
+  let fail = { abort: true }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') return fail
   }))
   try {
+    await page.getByText('Waiting for @cyd to accept in their Connect.').waitFor()
     await page.getByRole('button', { name: 'Grant access' }).click()
     await page.getByLabel('Their Möbius @handle').fill('cyd')
+    const reads = count('GET', '/api/connect/offers')
     await page.getByRole('button', { name: 'Send offer' }).click()
     await page.getByText('Couldn’t confirm whether the offer to @cyd was sent. Check the offers listed below before sending it again.').waitFor()
+    assert.equal(await page.getByText(/is listed below|Offer sent to/).count(), 0)
+    // Only the sequenced list refresh; no second read to guess from.
+    assert.equal(count('GET', '/api/connect/offers') - reads, 1)
+
+    // The platform's own 502 means it couldn't deliver; its reason is shown.
+    fail = { status: 502, body: { detail: 'Couldn’t deliver the offer to @cyd’s Möbius.' } }
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText('Couldn’t confirm whether the offer to @cyd was sent. Check the offers listed below before sending it again. Möbius said: Couldn’t deliver the offer to @cyd’s Möbius.').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a delivered offer reports the state the platform saved, withdrawn or accepted', async () => {
+  const state = { offers: { sent: [], received: [] }, connections: [] }
+  let answer
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.method === 'POST' && request.path === '/api/connect/offers') return answer()
+  }))
+  try {
+    answer = () => ({ body: sentView('co_w', 'eve', 'withdrawn') })
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('@eve')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText('The offer reached @eve but was withdrawn meanwhile. If they accepted it first, revoke their access below.').waitFor()
     assert.equal(await page.getByText(/Offer sent to/).count(), 0)
 
-    listed = true
+    answer = () => {
+      state.connections = [{ id: 'o_e', label: '@eve', target: 'https://eve.example.test', online: true, status: 'active' }]
+      return { body: sentView('co_c', 'eve', 'connected') }
+    }
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('@eve')
     await page.getByRole('button', { name: 'Send offer' }).click()
-    await page.getByText(/The offer to @cyd is listed below, but its delivery wasn’t confirmed\. Until they accept, you can withdraw it; after that, revoke their access instead\./).waitFor()
-    await page.getByText('Waiting for @cyd to accept in their Connect.').waitFor()
+    await page.getByText('@eve already accepted the offer. Their access is listed below; revoke it there.').waitFor()
+    await page.getByRole('button', { name: 'Revoke access' }).waitFor()
+
+    // 202: kept by the platform but not confirmed by their Möbius.
+    answer = () => {
+      state.offers.sent = [sentView('co_u', 'fay')]
+      return { status: 202, body: sentView('co_u', 'fay') }
+    }
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    await page.getByLabel('Their Möbius @handle').fill('fay')
+    await page.getByRole('button', { name: 'Send offer' }).click()
+    await page.getByText(/Their Möbius didn’t confirm the offer to @fay yet\. It may still arrive\./).waitFor()
+    await page.getByText('Waiting for @fay to accept in their Connect.').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a withdraw is judged by its answer: gone, missing route, or lost', async () => {
+  const state = { offers: { sent: [sentView('co_a', 'ann'), sentView('co_b', 'ben'), sentView('co_c', 'cat')], received: [] } }
+  const { browser, page, count } = await open(script, server(state, request => {
+    if (request.method !== 'DELETE') return undefined
+    if (request.path === '/api/connect/offers/sent/co_a') {
+      state.offers.sent = state.offers.sent.filter(item => item.id !== 'co_a')
+      return GONE_OFFER
+    }
+    if (request.path === '/api/connect/offers/sent/co_b') return MISSING_ROUTE
+    if (request.path === '/api/connect/offers/sent/co_c') return { abort: true }
+  }))
+  const withdraw = who => page.locator('article', { hasText: `@${who}` }).getByRole('button', { name: 'Withdraw' })
+  try {
+    await withdraw('ann').click()
+    await page.getByText('The offer to @ann is no longer waiting. If they already accepted it, withdrawing doesn’t remove their access; revoke it below.').waitFor()
+
+    await withdraw('ben').click()
+    await page.getByText('This Möbius can’t withdraw offers yet. Update Möbius to withdraw it.').waitFor()
+
+    const reads = count('GET', '/api/connect/offers')
+    await withdraw('cat').click()
+    await page.getByText('Couldn’t confirm whether the offer to @cat was withdrawn. If they already accepted it, revoke their access below once the list refreshes.').waitFor()
+    assert.equal(count('GET', '/api/connect/offers') - reads, 1)
+    await page.getByText('Waiting for @cat to accept in their Connect.').waitFor()
+  } finally { await browser.close() }
+})
+
+test('an accept succeeds only on the platform’s accepted state, and shows its refusal', async () => {
+  const state = { offers: { sent: [], received: [receivedView('co_g', 'gus'), receivedView('co_h', 'hal')] } }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.path === '/api/connect/offers/received/co_g/accept') {
+      state.offers.received = state.offers.received.filter(item => item.id !== 'co_g')
+      return GONE_OFFER
+    }
+    if (request.path === '/api/connect/offers/received/co_h/accept') return { body: receivedView('co_h', 'hal', 'pending') }
+  }))
+  try {
+    await page.locator('article', { hasText: '@gus' }).getByRole('button', { name: 'Accept' }).click()
+    await page.getByText('No such access offer.').waitFor()
+    await page.locator('article', { hasText: '@hal' }).getByRole('button', { name: 'Accept' }).click()
+    await page.getByText('Couldn’t confirm that @hal’s offer was accepted. Check Machines you control before answering it again.').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a first offers load that fails keeps @handle offers, paused until the list loads', async () => {
+  const state = { offers: { sent: [], received: [] }, offersDown: true }
+  const { browser, page, count } = await open(script, server(state))
+  try {
+    await page.getByText('Access offers is unavailable').waitFor()
+    await page.getByRole('button', { name: 'Grant access' }).click()
+    assert.equal(await page.getByRole('button', { name: 'By @handle' }).getAttribute('aria-pressed'), 'true')
+    await page.getByLabel('Their Möbius @handle').fill('ivy')
+    const send = page.getByRole('button', { name: 'Send offer' })
+    assert.equal(await send.isDisabled(), true)
+    assert.equal(count('POST', '/api/connect/offers'), 0)
+
+    state.offersDown = false
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Send offer')?.disabled === false, null, { timeout: 12000 })
+    assert.equal(await page.getByText('Access offers is unavailable').count(), 0)
   } finally { await browser.close() }
 })
 
@@ -260,6 +370,21 @@ test('a decline the platform cannot perform keeps the offer and says why', async
     await page.getByRole('button', { name: 'Decline' }).click()
     await page.getByText('This Möbius can’t decline offers yet. Update Möbius to decline it.').waitFor()
     await page.getByRole('heading', { name: 'Access offered to you' }).waitFor()
+  } finally { await browser.close() }
+})
+
+test('a decline of an offer that is already gone just removes it', async () => {
+  const state = { offers: { sent: [], received: [receivedView('co_d', 'ana')] } }
+  const { browser, page } = await open(script, server(state, request => {
+    if (request.path === '/api/connect/offers/received/co_d/decline') {
+      state.offers.received = []
+      return GONE_OFFER
+    }
+  }))
+  try {
+    await page.getByRole('button', { name: 'Decline' }).click()
+    await page.getByRole('heading', { name: 'Access offered to you' }).waitFor({ state: 'detached' })
+    assert.equal(await page.locator('.cn-error').count(), 0)
   } finally { await browser.close() }
 })
 

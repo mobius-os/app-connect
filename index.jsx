@@ -19,6 +19,16 @@ import BrowserAccessSection, { SharedWithMe, useSharedDirectory } from './Browse
 
 const DISCONNECT_COMMAND = 'python3 ~/.mobius-connect/runner.py --uninstall'
 const DEFAULT_MACHINE_NAME = 'My machine'
+// An offline outbound access, by the platform's saved status: [label, pill class].
+// Only a starting runner is Connecting; a revoke in flight or done never restarts.
+const OUTBOUND_STATUS = new Map([
+  ['connecting', ['Connecting…', 'wait']],
+  ['active', ['Connecting…', 'wait']],
+  ['error', ['Stopped', 'wait']],
+  ['ended', ['Ended', '']],
+  ['revoking', ['Revoking…', '']],
+  ['revoked', ['Revoked', '']],
+])
 
 const CSS = `
   * { box-sizing: border-box; }
@@ -454,11 +464,8 @@ function OutboundAccess({
         const revoking = pending.includes(`revoke:${connection.id}`)
         const stopped = !connection.online && (connection.status === 'ended' || connection.status === 'error')
         const reconnecting = pending.includes(`reconnect:${connection.id}`)
-        const status = connection.online ? 'Service running'
-          : connection.status === 'ended' ? 'Ended'
-          : connection.status === 'error' ? 'Stopped'
-          : 'Connecting…'
-        const statusClass = connection.online ? 'on' : (connection.status === 'ended' ? '' : 'wait')
+        const [status, statusClass] = connection.online ? ['Service running', 'on']
+          : OUTBOUND_STATUS.get(connection.status) || ['Needs attention', 'wait']
         return <article className={`cn-outbound${confirming ? ' is-confirming' : ''}`} key={connection.id}>
           <div className="cn-host-symbol" aria-hidden="true">
             <Desktop size={20}/>

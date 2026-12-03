@@ -63,8 +63,10 @@ test('an offer received from @handle can be accepted into Machines you control',
     await page.getByRole('heading', { name: 'Access offered to you' }).waitFor()
     await page.getByText('@ana offered you control of their Möbius, with full access.', { exact: false }).waitFor()
     await page.getByRole('button', { name: 'Accept' }).click()
-    await page.getByText('@ana’s Möbius', { exact: true }).waitFor()
-    assert.equal(await page.getByRole('heading', { name: 'Access offered to you' }).count(), 0)
+    // The offer card also reads "@ana’s Möbius", and the offers and hosts
+    // reloads land in either order: wait for each outcome, scoped to its section.
+    await page.getByRole('heading', { name: 'Access offered to you' }).waitFor({ state: 'detached' })
+    await page.getByRole('region', { name: 'Machines you control' }).getByText('@ana’s Möbius', { exact: true }).waitFor()
     assert.equal(count('POST', '/api/connect/offers/received/co_2/accept'), 1)
   } finally { await browser.close() }
 })
@@ -129,5 +131,25 @@ test('a Möbius without the reconnect route stops offering Reconnect and says wh
     await page.getByText(/can’t reconnect access yet\. Update Möbius/).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0)
     await page.getByText(/Remove it and grant access again\./).waitFor()
+  } finally { await browser.close() }
+})
+
+test('each outbound access status gets its own label; only a starting one says Connecting', async () => {
+  const connections = [
+    { id: 'o_a', label: 'Access A', target: 'a.example.test', online: true, status: 'active' },
+    { id: 'o_b', label: 'Access B', target: 'b.example.test', online: false, status: 'active' },
+    { id: 'o_c', label: 'Access C', target: 'c.example.test', online: false, status: 'revoking' },
+    { id: 'o_d', label: 'Access D', target: 'd.example.test', online: false, status: 'revoked' },
+  ]
+  const { browser, page } = await open(script, request => {
+    if (request.method === 'GET' && request.path === '/api/connect/outbound') return { body: { connections, agent_access: true } }
+    if (request.method === 'GET' && request.path === '/api/connect/hosts') return { body: { hosts: [] } }
+  })
+  try {
+    await page.getByText('Access D', { exact: true }).waitFor()
+    const pills = await page.locator('[aria-label="Machines that can control this Möbius"] .cn-pill').allTextContents()
+    assert.deepEqual(pills, ['Service running', 'Connecting…', 'Revoking…', 'Revoked'])
+    // A revoke in flight or done can't be reconnected; the platform refuses it.
+    assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0)
   } finally { await browser.close() }
 })

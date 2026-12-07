@@ -143,3 +143,16 @@ test('action failures show the server’s reason, otherwise the caller’s fallb
   assert.equal(failureMessage(new TypeError('Failed to fetch'), 'Fallback'), 'Fallback')
   assert.equal(failureMessage(new Error('Unexpected response'), 'Fallback'), 'Fallback')
 })
+
+test('a list read that never answers settles as a temporary failure', async t => {
+  t.mock.method(globalThis, 'fetch', (_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(options.signal.reason))
+  }))
+  const result = await loadConnectionList('/api/connect/hosts', 'hosts', 'Connect', {}, { timeoutMs: 20 })
+  assert.equal(result.ready, false)
+  assert.equal(result.transient, true)
+  assert.match(result.notice.message, /took too long/)
+  const stale = nextList({ ...INITIAL_LIST, status: 'ready', items: [{ id: 'kept' }] }, result)
+  assert.equal(stale.status, 'stale')
+  assert.deepEqual(stale.items, [{ id: 'kept' }])
+})

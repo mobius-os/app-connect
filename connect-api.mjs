@@ -29,9 +29,13 @@ export function failureMessage(cause, fallback) {
 }
 
 // Each direction settles independently: unavailable sharing must not hide machines.
-export async function loadConnectionList(url, field, label, headers) {
+// A list's timed polls wait for its current read (usePolledList), so a read
+// that never answers must still settle, or that list would stop refreshing.
+export const LIST_READ_TIMEOUT_MS = 30_000
+
+export async function loadConnectionList(url, field, label, headers, { timeoutMs = LIST_READ_TIMEOUT_MS } = {}) {
   try {
-    const response = await fetch(url, { headers })
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
     if (response.status === 503) {
       return { ready: false, transient: true, status: 503, items: [], notice: {
         title: `${label} is unavailable`,
@@ -55,7 +59,9 @@ export async function loadConnectionList(url, field, label, headers) {
   } catch (cause) {
     return { ready: false, transient: cause.transient ?? true, status: cause.status ?? null, code: cause.code ?? null, items: [], notice: {
       title: `Couldn’t load ${label.toLowerCase()}`,
-      message: cause.message || 'Check your connection and try again.',
+      message: cause?.name === 'TimeoutError'
+        ? 'Möbius took too long to answer. Connect will try again.'
+        : cause.message || 'Check your connection and try again.',
     } }
   }
 }

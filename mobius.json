@@ -28,5 +28,35 @@
     "connect-api.mjs",
     "connect-ui.jsx",
     "BrowserAccessSection.jsx"
-  ]
+  ],
+  "store": {
+    "category": "developer",
+    "tagline": "Let Möbius work on your other computers.",
+    "description": "Pair a laptop, workstation, server, or cluster and let your Möbius agent work there. Follow command progress, read retained output, and stop individual commands. Connections are outbound-only: the computer needs Python 3 and an internet connection, not an open inbound port. Pair only computers and people you trust: Connect grants command execution until you disconnect. Optional full agent access is a separate, explicit grant.",
+    "keywords": [
+      "connect",
+      "remote machine",
+      "laptop",
+      "workstation",
+      "cluster",
+      "runner",
+      "remote commands",
+      "external computer",
+      "server",
+      "core app",
+      "remote access",
+      "machines",
+      "connected",
+      "securely",
+      "ports"
+    ],
+    "hero": "static/store/connect-hero.webp",
+    "screenshots": [
+      {
+        "src": "static/store/connect-screen.webp",
+        "alt": "Connect with a fictional workstation running a command and a fictional offline server.",
+        "label": "Demo machines — follow progress and stop a command."
+      }
+    ]
+  }
 }

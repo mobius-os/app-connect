@@ -44,7 +44,8 @@
       "external computer",
       "server",
       "core app",
-      "remote access"
+      "remote access",
+      "machines"
     ],
     "hero": "static/store/connect-hero.webp",
     "screenshots": [

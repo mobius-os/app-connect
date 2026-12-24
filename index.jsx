@@ -59,21 +59,22 @@ const CSS = `
     min-height: 100%; color: var(--text); background: var(--bg); font-family: var(--font);
   }
   .cn-head { width: 100%; background: var(--bg); }
-  .cn-head-inner { position: relative; width: min(760px, 100%); margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: max(16px, env(safe-area-inset-top)) 16px 15px; }
-  .cn-head-inner::after { content: ''; position: absolute; left: 16px; right: 16px; bottom: 0; height: 1px; background: var(--border); }
+  .cn-head-inner { position: relative; width: min(760px, 100%); margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: max(16px, env(safe-area-inset-top)) 16px 6px; }
   .cn-mark { flex: none; width: 30px; height: 30px; border-radius: 8px; display: block; object-fit: contain; }
   .cn-head-copy { min-width: 0; }
   .cn-title { margin: 0; font-size: 19px; font-weight: 720; letter-spacing: -.018em; line-height: 1; }
-  .cn-shell { width: min(728px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 64px; }
+  .cn-shell { width: min(728px, calc(100% - 32px)); margin: 0 auto; padding: 0 0 64px; }
 
-  /* The selected tab is a neutral fill with heavier weight; purple stays for the unread badge. */
-  .cn-tabs { display: flex; gap: 4px; margin: -4px 0 24px; }
-  .cn-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--muted); background: transparent; font: 600 13px var(--font); cursor: pointer; }
-  .cn-tab[aria-selected="true"] { color: var(--text); background: var(--sel-fill, var(--surface-2)); font-weight: 720; }
+  /* Plain text tabs on the header's one hairline; the selected one is underlined in the text colour. Weight never changes, so nothing shifts. */
+  .cn-tabs { display: flex; gap: 24px; margin: 0 0 24px; border-bottom: 1px solid var(--border); }
+  .cn-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0; border: 0; color: var(--muted); background: transparent; font: 600 14px var(--font); cursor: pointer; }
+  .cn-tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; }
+  .cn-tab[aria-selected="true"] { color: var(--text); }
+  .cn-tab[aria-selected="true"]::after { background: var(--text); }
   @media (hover: hover) {
     .cn-tab[aria-selected="false"]:hover { color: var(--text); }
   }
-  .cn-tab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .cn-tab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 6px; }
   .cn-tab-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; color: var(--accent-fg); background: var(--cn-accent-fill); font-size: 12px; font-variant-numeric: tabular-nums; }
   .cn-tab-panel[hidden] { display: none; }
   .cn-shared-panel > .cn-section:first-child { margin-top: 0; padding-top: 0; }
@@ -132,6 +133,7 @@ const CSS = `
   .cn-error { color: var(--cn-error-text); background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 34%, var(--border)); }
   .cn-notice { background: var(--surface); border: 1px solid var(--border); }
   .cn-notice strong { display: block; margin-bottom: 2px; }
+  .cn-shell > [aria-live] > .cn-message:first-child { margin-top: 12px; }
   .cn-loading { padding: 50px 0; color: var(--muted); font-size: 13px; text-align: center; }
 
   .cn-host { border-bottom: 1px solid var(--border); }
@@ -230,9 +232,8 @@ const CSS = `
 
   @media (prefers-reduced-motion: reduce) { .cn-btn, .cn-toggle-mark, .cn-agent-toggle { transition: none; } }
   @media (max-width: 560px) {
-    .cn-head-inner { padding-left: 14px; padding-right: 14px; }
-    .cn-head-inner::after { left: 14px; right: 14px; }
-    .cn-shell { width: calc(100% - 24px); padding-top: 22px; }
+    .cn-head-inner { padding-left: 12px; padding-right: 12px; }
+    .cn-shell { width: calc(100% - 24px); }
     .cn-section { padding-top: 26px; margin-top: 28px; }
     .cn-section-first { padding-top: 0; margin-top: 0; }
     .cn-secttitle { font-size: 14px; }

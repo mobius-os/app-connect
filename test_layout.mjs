@@ -13,9 +13,9 @@ const rule = selector => {
   return match[1]
 }
 
-test('header divider is an inset hairline rather than a full-width border', () => {
-  assert.match(rule('.cn-head-inner'), /position:\s*relative;/)
-  assert.match(rule('.cn-head-inner::after'), /left:\s*16px;[^}]*right:\s*16px;/)
+test('the tabs carry the one header divider, inset to the content column', () => {
+  assert.match(rule('.cn-shell'), /width:\s*min\(728px, calc\(100% - 32px\)\);/)
+  assert.match(rule('.cn-tabs'), /border-bottom:\s*1px solid var\(--border\);/)
   assert.doesNotMatch(rule('.cn-head') + rule('.cn-head-inner'), /border-bottom:/)
 })
 

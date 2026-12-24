@@ -45,7 +45,10 @@
       "server",
       "core app",
       "remote access",
-      "machines"
+      "machines",
+      "connected",
+      "securely",
+      "ports"
     ],
     "hero": "static/store/connect-hero.webp",
     "screenshots": [

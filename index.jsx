@@ -65,16 +65,19 @@ const CSS = `
   .cn-title { margin: 0; font-size: 19px; font-weight: 720; letter-spacing: -.018em; line-height: 1; }
   .cn-shell { width: min(728px, calc(100% - 32px)); margin: 0 auto; padding: 0 0 64px; }
 
-  /* Plain text tabs on the header's one hairline; the selected one is underlined in the text colour. Weight never changes, so nothing shifts. */
-  .cn-tabs { display: flex; gap: 24px; margin: 0 0 24px; border-bottom: 1px solid var(--border); }
-  .cn-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0; border: 0; color: var(--muted); background: transparent; font: 600 14px var(--font); cursor: pointer; }
-  .cn-tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; }
+  /* News tabs: plain text in their own row with one hairline below; the selected one is underlined in the text colour,
+     inset to the label. Weight never changes, so nothing shifts. The first tab's padding hangs into the gutter so its
+     label lines up with the content. */
+  .cn-tabs { display: flex; gap: 6px; margin: 0 0 24px; border-bottom: 1px solid var(--border); }
+  .cn-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 48px; padding: 0 8px; border: 0; color: var(--muted); background: transparent; font: 600 14px var(--font); cursor: pointer; touch-action: manipulation; user-select: none; transition: color .15s; }
+  .cn-tab:first-child { margin-left: -8px; }
+  .cn-tab::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; z-index: 1; height: 2px; border-radius: 2px 2px 0 0; }
   .cn-tab[aria-selected="true"] { color: var(--text); }
   .cn-tab[aria-selected="true"]::after { background: var(--text); }
   @media (hover: hover) {
     .cn-tab[aria-selected="false"]:hover { color: var(--text); }
   }
-  .cn-tab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 6px; }
+  .cn-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: 8px; }
   .cn-tab-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; color: var(--accent-fg); background: var(--cn-accent-fill); font-size: 12px; font-variant-numeric: tabular-nums; }
   .cn-tab-panel[hidden] { display: none; }
   .cn-shared-panel > .cn-section:first-child { margin-top: 0; padding-top: 0; }
@@ -90,25 +93,26 @@ const CSS = `
 
   .cn-field { min-width: 0; }
   .cn-label { display: block; margin: 0 0 7px 1px; color: var(--muted); font-size: 12px; font-weight: 650; }
-  .cn-input { width: 100%; height: 46px; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--text); background: var(--bg); caret-color: var(--cn-violet); font: 14px var(--font); }
+  .cn-input { width: 100%; height: 40px; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--text); background: var(--bg); caret-color: var(--cn-violet); font: 14px var(--font); }
   .cn-input::placeholder { color: color-mix(in srgb, var(--muted) 78%, transparent); }
   .cn-input:focus { outline: none; border-color: var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border))); box-shadow: 0 0 0 1px var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border))); }
-  .cn-btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 15px; border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent)); border-radius: 11px; background: var(--btn-fill, var(--surface-2)); color: var(--text); font: 700 13px var(--font); cursor: pointer; white-space: nowrap; transition: background 160ms ease-out, transform 160ms ease-out; }
+  /* Möbius's question-block Submit: one 36px size for every text button, natural width; a coarse pointer gets a 44px band. */
+  .cn-btn { position: relative; width: fit-content; min-height: var(--card-action-height, 36px); display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 var(--card-action-pad, 16px); border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent)); border-radius: var(--card-action-radius, 9px); background: var(--btn-fill, var(--surface-2)); color: var(--text); font: 600 var(--card-action-font, 14px)/1.2 var(--font); cursor: pointer; white-space: nowrap; transition: background 160ms ease-out, transform 160ms ease-out; }
+  @media (any-pointer: coarse) { .cn-btn::after { content: ''; position: absolute; inset: -5px 0; } }
   .cn-btn:active:not(:disabled) { transform: scale(.98); }
   .cn-btn:disabled { opacity: .48; cursor: default; }
-  .cn-btn:focus-visible, .cn-host-toggle:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .cn-btn-ghost { color: var(--text); background: transparent; border-color: var(--border); font-weight: 500; }
+  .cn-btn:focus-visible, .cn-host-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .cn-btn-ghost { color: var(--text); background: transparent; border-color: var(--border); }
   .cn-btn-danger { border-color: transparent; background: var(--cn-danger-fill); color: var(--accent-fg); }
   @media (hover: hover) {
     .cn-btn:hover:not(:disabled) { background: var(--btn-fill-hover, color-mix(in srgb, var(--surface-2) 88%, var(--text))); }
     .cn-btn-ghost:hover:not(:disabled) { background: var(--hover-wash, var(--surface-2)); }
     .cn-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--cn-danger-fill) 88%, black); }
   }
-  .cn-btn-sm { min-height: 44px; padding: 0 13px; font-size: 12.5px; }
 
   .cn-inline-form { margin: 0 0 14px; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
   .cn-machine-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
-  .cn-machine-form > .cn-btn { min-height: 46px; }
+  .cn-machine-form > .cn-btn { margin-bottom: 2px; }
   .cn-share-grid { display: grid; grid-template-columns: 1fr; gap: 13px; }
   .cn-command-input { min-height: 76px; resize: vertical; padding-top: 11px; padding-bottom: 9px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .cn-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 13px; }
@@ -119,13 +123,13 @@ const CSS = `
   .cn-mode { display: inline-flex; gap: 2px; margin: 0 0 14px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
   .cn-mode button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font: 650 12.5px var(--font); cursor: pointer; }
   .cn-mode button[aria-pressed="true"] { color: var(--text); background: var(--surface-2, rgba(127,127,127,.16)); }
-  .cn-mode button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+  .cn-mode button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .cn-agent-toggle { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 0 13px; border: 1px solid var(--border); border-radius: 11px; color: var(--muted); font: 650 12.5px var(--font); white-space: nowrap; cursor: pointer; transition: background 160ms ease-out, color 160ms ease-out; }
   @media (hover: hover) {
     .cn-agent-toggle:hover { background: var(--hover-wash, var(--surface-2)); }
   }
   .cn-agent-toggle.is-on { color: var(--text); background: var(--sel-fill, var(--surface-2)); }
-  .cn-agent-toggle:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
+  .cn-agent-toggle:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
   .cn-agent-toggle input { margin: 0; }
   .cn-agent-toggle input:focus-visible { outline: none; }
 
@@ -177,7 +181,6 @@ const CSS = `
   .cn-disconnect-alt, .cn-update-manual { margin-top: 12px; }
   .cn-update-manual:first-child { margin-top: 0; }
   .cn-inline-confirm { display: flex; align-items: center; gap: 8px; }
-  .cn-inline-action { min-height: 44px; }
   .cn-update-result { margin: 10px 0 0; }
   .cn-update-result.is-waiting { color: var(--cn-warn-text); }
   .cn-update-result.is-error { color: var(--cn-error-text); }
@@ -189,8 +192,9 @@ const CSS = `
   .cn-tail { max-height: 196px; overflow: auto; margin: 11px 0 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; color: color-mix(in srgb, var(--text) 86%, var(--muted)); background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   .cn-finished-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .cn-finished-head .cn-command-title { margin: 0; }
-  .cn-recent-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
-  .cn-recent-list .cn-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  /* Finished commands are pick-one chips, not text buttons: they keep their 44px height (overflow clips the touch band). */
+  .cn-recent-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .cn-recent-list .cn-btn { min-height: 44px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .cn-recent-list .cn-btn.is-selected { border-color: transparent; color: var(--text); background: var(--sel-fill, var(--surface-2)); font-weight: 700; }
   .cn-finished .cn-tail { max-height: 320px; }
   .cn-page-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
@@ -202,25 +206,24 @@ const CSS = `
   .cn-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 9px; margin-top: 12px; }
   .cn-step-n { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--text); background: var(--surface-2, var(--surface)); font-size: 12px; font-weight: 720; }
   .cn-step-t { margin: 2px 0 7px; font-size: 12.5px; line-height: 1.45; }
-  .cn-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
+  .cn-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
   .cn-code { min-width: 0; max-height: 100px; overflow: auto; padding: 10px 11px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: all; -webkit-user-select: all; }
   .cn-hint { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.4; }
   .cn-pair-refresh { margin-left: 5px; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-weight: 680; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-  .cn-pair-refresh:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .cn-pair-refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .cn-copybtn { min-width: 120px; }
   .cn-copybtn.is-copied { color: var(--cn-ok-text); border-color: color-mix(in srgb, var(--cn-mint) 35%, var(--border)); background: color-mix(in srgb, var(--cn-mint) 9%, var(--surface)); }
 
   .cn-browser-warning { max-width: 67ch; margin: 12px 0; color: var(--text); font-size: 12.5px; line-height: 1.5; }
   .cn-browser-note { margin: 9px 0 15px; color: var(--muted); font-size: 12px; line-height: 1.45; }
   .cn-browser-create { margin-top: 13px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
-  .cn-browser-create > .cn-btn { min-height: 46px; }
+  .cn-browser-create > .cn-btn { margin-bottom: 2px; }
   .cn-browser-action-error { margin: 12px 0; color: var(--cn-error-text); font-size: 12px; line-height: 1.45; }
   .cn-browser-row { min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
   .cn-browser-person { min-width: 0; }
   .cn-browser-person .cn-outbound-name { display: block; }
   .cn-browser-stop-warning { display: block; max-width: 46ch; margin-top: 5px; color: var(--cn-warn-text); font-size: 12px; line-height: 1.4; }
   .cn-browser-row-action { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-  .cn-browser-row-action .cn-btn { min-width: 0; padding: 0 8px; }
   .cn-browser-retry { flex: none; }
   .cn-shared-with-me .cn-browser-person { overflow-wrap: anywhere; }
   .cn-shared-with-me .cn-btn { flex: none; }
@@ -238,29 +241,22 @@ const CSS = `
     .cn-section-first { padding-top: 0; margin-top: 0; }
     .cn-secttitle { font-size: 14px; }
     .cn-machine-form { grid-template-columns: 1fr; }
-    .cn-machine-form > .cn-btn { width: 100%; }
-    .cn-form-footer { align-items: stretch; flex-direction: column; gap: 10px; }
-    .cn-form-footer .cn-btn { width: 100%; }
+    .cn-machine-form > .cn-btn { justify-self: end; margin-bottom: 0; }
+    .cn-form-footer { align-items: flex-end; flex-direction: column; gap: 10px; }
     .cn-host-summary, .cn-outbound { column-gap: 10px; }
     .cn-host-details { padding-left: 0; }
     .cn-host-status { gap: 4px; }
     .cn-toggle-mark { width: 20px; }
-    .cn-command-row { align-items: stretch; flex-direction: column; }
-    .cn-command-row .cn-btn { flex: 1; }
-    .cn-disconnect-actions { align-items: stretch; flex-direction: column-reverse; }
-    .cn-disconnect-actions > .cn-btn { width: 100%; }
+    .cn-command-row { align-items: flex-start; flex-direction: column; }
+    .cn-disconnect-actions { flex-wrap: wrap; }
     .cn-rename .cn-input { flex-basis: 100%; }
-    .cn-rename-actions { width: 100%; }
-    .cn-rename-actions .cn-btn { flex: 1; }
+    .cn-rename-actions { width: 100%; justify-content: flex-end; }
     .cn-code-row { grid-template-columns: 1fr; }
-    .cn-code-row .cn-btn { width: 100%; min-width: 0; }
+    .cn-code-row .cn-btn { justify-self: end; }
     .cn-browser-create { grid-template-columns: 1fr; }
-    .cn-browser-create > .cn-btn { width: 100%; }
+    .cn-browser-create > .cn-btn { justify-self: end; margin-bottom: 0; }
     .cn-browser-row { align-items: flex-start; flex-direction: column; }
-    .cn-shared-actions { width: 100%; }
-    .cn-shared-actions .cn-btn { flex: 1; }
-    .cn-browser-row-action { width: 100%; flex-wrap: wrap; }
-    .cn-browser-row-action .cn-btn { flex: 1; }
+    .cn-browser-row-action { flex-wrap: wrap; justify-content: flex-start; }
   }
 `
 

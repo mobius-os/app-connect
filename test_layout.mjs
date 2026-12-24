@@ -20,9 +20,10 @@ test('the tabs carry the one header divider, inset to the content column', () =>
 })
 
 test('forms and actions share a compact control rhythm', () => {
-  assert.match(rule('.cn-input'), /height:\s*46px;/)
-  assert.match(rule('.cn-machine-form > .cn-btn'), /min-height:\s*46px;/)
-  assert.match(rule('.cn-browser-create > .cn-btn'), /min-height:\s*46px;/)
+  assert.match(rule('.cn-input'), /height:\s*40px;/)
+  assert.match(rule('.cn-btn'), /min-height:\s*var\(--card-action-height, 36px\);/)
+  assert.match(rule('.cn-btn'), /width:\s*fit-content;/)
+  assert.doesNotMatch(css, /\.cn-btn[^{,]*\{[^}]*((?<![-\w])width:\s*100%|(?<![-\w])flex:\s*1;)/)
   assert.match(rule('.cn-share-grid'), /grid-template-columns:\s*1fr;[^}]*gap:\s*13px;/)
   assert.match(rule('.cn-command-input'), /min-height:\s*76px;/)
 })

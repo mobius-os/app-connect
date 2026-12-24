@@ -67,6 +67,7 @@ for (const [label, palette] of [
   ['pre-role light', light], ['pre-role dark', dark],
   ['current light', { ...light, ...lightRoles }], ['current dark', { ...dark, ...darkRoles }],
   ['current light with custom accent', { ...light, ...lightRoles, ...custom }],
+  ['current light with a custom button fill', { ...light, ...lightRoles, 'btn-fill': '#d8e8e4', 'btn-fill-hover': '#c6dcd6' }],
 ]) {
   test(`status text, the tab badge, and enabled buttons are readable in ${label}`, async () => {
     const { browser, page } = await open(script, answer)
@@ -80,14 +81,15 @@ for (const [label, palette] of [
       const badge = await readable(page.getByLabel('1 unread invitations'))
       await page.getByRole('button', { name: 'Add machine' }).click()
       const primary = page.getByRole('button', { name: 'Continue' })
-      assert.deepEqual((await readable(primary)).bg, badge.bg)
+      const resting = await readable(primary)
+      assert.deepEqual(resting.bg, rgb(palette['btn-fill'] || palette['surface-2']))
       await primary.hover()
       const hovered = await readable(primary)
-      assert.notDeepEqual(hovered.bg, badge.bg)
+      assert.notDeepEqual(hovered.bg, resting.bg)
       if (palette['accent-fill']) {
         assert.deepEqual(badge.bg, rgb(palette['accent-fill']))
-        assert.deepEqual(hovered.bg, rgb(palette['accent-fill-hover']))
       }
+      if (palette['btn-fill-hover']) assert.deepEqual(hovered.bg, rgb(palette['btn-fill-hover']))
       await primary.click()
       await readable(page.locator('.cn-error'))
       await page.getByRole('button', { name: 'Show details for Sample laptop' }).click()

@@ -266,6 +266,14 @@ function relTime(timestamp) {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
+// A Möbius that gives pairing commands no end sends no `expires_at`.
+function pairingLimit(expiresAt) {
+  if (!expiresAt) return 'with no time limit, until the machine pairs or you remove it'
+  return `until ${new Date(expiresAt * 1000).toLocaleString(undefined, {
+    day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
+  })}`
+}
+
 function PairingPanel({ pairing, onDone, onReplace, stale }) {
   return <section className="cn-pairing" aria-labelledby="cn-pair-title">
     <div className="cn-card-head">
@@ -280,7 +288,7 @@ function PairingPanel({ pairing, onDone, onReplace, stale }) {
         <p className="cn-step-t">Run this command on the machine. It only needs Python 3.</p>
         <CopyCommand command={pairing.install_command}/>
         <div className="cn-hint">
-          Installs a background service that reconnects after reboot. You can send it to someone: it works once, with no time limit, until the machine pairs or you remove it. Shared it by mistake? <button className="cn-pair-refresh" onClick={onReplace} disabled={stale}>Make a new command</button> and the old one stops working.
+          Installs a background service that reconnects after reboot. You can send it to someone: it works once, {pairingLimit(pairing.expires_at)}. Shared it by mistake? <button className="cn-pair-refresh" onClick={onReplace} disabled={stale}>Make a new command</button> and the old one stops working.
         </div>
       </div>
     </div>

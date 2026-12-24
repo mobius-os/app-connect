@@ -146,6 +146,20 @@ test('a new machine starts with an editable default name; Enter creates it and s
   } finally { await browser.close() }
 })
 
+test('a pairing command shows its last day, and none from a Möbius that sets no limit', async () => {
+  const { browser, page } = await open(script, machines({ hosts: [], write: request => request.method === 'POST'
+    ? { body: { id: 'h2', name: 'Desk', install_command: 'curl https://fixture.test/pair | sh',
+        ...(request.path.endsWith('/pairing') ? {} : { expires_at: new Date(2026, 11, 30, 13, 20).getTime() / 1000 }) } } : undefined }))
+  try {
+    await page.getByRole('button', { name: 'Add machine' }).click()
+    await page.getByPlaceholder('My MacBook').press('Enter')
+    await page.getByText(/it works once, until .*30.*20/).waitFor()
+    assert.equal(await page.getByText(/no time limit/).count(), 0)
+    await page.getByRole('button', { name: 'Make a new command' }).click()
+    await page.getByText(/it works once, with no time limit, until the machine pairs or you remove it\./).waitFor()
+  } finally { await browser.close() }
+})
+
 test('rename validates locally and shows the server’s reason in the row', async () => {
   const { browser, page, requests } = await open(script, machines({ write: request => request.method === 'PATCH'
     ? { status: 409, body: { detail: 'Another machine already uses that name.' } } : undefined }))

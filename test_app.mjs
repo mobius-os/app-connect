@@ -191,6 +191,28 @@ test('pairing starts on Mac or Linux, and Windows swaps in the PowerShell comman
   } finally { await browser.close() }
 })
 
+test('choosing Windows for one machine does not carry over to the next', async () => {
+  const waiting = (id, name) => laptop({ id, name, paired: false, online: false })
+  const { browser, page } = await open(script, request => {
+    const [, id] = request.path.match(/^\/api\/connect\/hosts\/(\w+)\/pairing$/) || []
+    if (id) return { body: { id, name: id, install_command: `curl https://fixture.test/i/${id} | sh`,
+      windows_install_command: `irm https://fixture.test/w/${id} | iex` } }
+    return machines({ hosts: [waiting('desk', 'Desk'), waiting('studio', 'Studio')] })(request)
+  })
+  const pair = async name => {
+    await page.getByRole('button', { name: `Show details for ${name}` }).click()
+    await page.getByRole('button', { name: 'Pair machine' }).click()
+  }
+  try {
+    await pair('Desk')
+    await page.getByRole('button', { name: 'Windows' }).click()
+    await page.getByText('irm https://fixture.test/w/desk | iex').waitFor()
+    await pair('Studio')
+    await page.getByText('curl https://fixture.test/i/studio | sh').waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Mac or Linux' }).getAttribute('aria-pressed'), 'true')
+  } finally { await browser.close() }
+})
+
 test('a Möbius without a Windows command shows no machine choice', async () => {
   const { browser, page } = await open(script, machines({ hosts: [], write: request => request.method === 'POST'
     ? { body: { id: 'h2', name: 'Desk', install_command: 'curl https://fixture.test/pair | sh' } } : undefined }))

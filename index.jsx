@@ -1478,6 +1478,7 @@ export default function App({ appId, token }) {
         </form> : null}
 
         {pairing ? <PairingPanel
+          key={pairing.id}
           stale={machinesStale}
           pairing={pairing}
           onDone={() => setPairing(null)}

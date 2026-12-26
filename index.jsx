@@ -206,6 +206,7 @@ const CSS = `
   .cn-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 9px; margin-top: 12px; }
   .cn-step-n { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--text); background: var(--surface-2, var(--surface)); font-size: 12px; font-weight: 720; }
   .cn-step-t { margin: 2px 0 7px; font-size: 12.5px; line-height: 1.45; }
+  .cn-step .cn-mode { margin-bottom: 8px; }
   .cn-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
   .cn-code { min-width: 0; max-height: 100px; overflow: auto; padding: 10px 11px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: all; -webkit-user-select: all; }
   .cn-hint { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.4; }
@@ -282,6 +283,10 @@ function pairingLimit(expiresAt) {
 }
 
 function PairingPanel({ pairing, onDone, onReplace, stale }) {
+  // The machine being paired is often not the one showing this page, so the
+  // browser's own platform never picks for the owner.
+  const [windows, setWindows] = useState(false)
+  const command = windows ? pairing.windows_install_command : pairing.install_command
   return <section className="cn-pairing" aria-labelledby="cn-pair-title">
     <div className="cn-card-head">
       <h2 className="cn-card-title" id="cn-pair-title">
@@ -292,10 +297,15 @@ function PairingPanel({ pairing, onDone, onReplace, stale }) {
     <div className="cn-step">
       <span className="cn-step-n">1</span>
       <div>
-        <p className="cn-step-t">Run this command on the machine. It only needs Python 3.</p>
-        <CopyCommand command={pairing.install_command}/>
+        <p className="cn-step-t">Run this command {windows ? 'in PowerShell ' : ''}on the machine. It only needs Python 3.</p>
+        {pairing.windows_install_command ? <div className="cn-mode" role="group" aria-label="Machine type">
+          <button type="button" aria-pressed={!windows} onClick={() => setWindows(false)}>Mac or Linux</button>
+          <button type="button" aria-pressed={windows} onClick={() => setWindows(true)}>Windows</button>
+        </div> : null}
+        {/* Keyed so "Copied" never carries over to a command that wasn't. */}
+        <CopyCommand key={command} command={command}/>
         <div className="cn-hint">
-          Installs a background service that reconnects after reboot. You can send it to someone: it works once, {pairingLimit(pairing.expires_at)}. Shared it by mistake? <button className="cn-pair-refresh" onClick={onReplace} disabled={stale}>Make a new command</button> and the old one stops working.
+          {windows ? 'Runs in the background and starts again when you sign in to Windows.' : 'Installs a background service that reconnects after reboot.'} You can send it to someone: it works once, {pairingLimit(pairing.expires_at)}. Shared it by mistake? <button className="cn-pair-refresh" onClick={onReplace} disabled={stale}>Make a new command</button> and the old one stops working.
         </div>
       </div>
     </div>
@@ -1468,6 +1478,7 @@ export default function App({ appId, token }) {
         </form> : null}
 
         {pairing ? <PairingPanel
+          key={pairing.id}
           stale={machinesStale}
           pairing={pairing}
           onDone={() => setPairing(null)}

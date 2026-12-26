@@ -86,6 +86,8 @@ token minted at pairing.
 
 1. In this app, tap **Add machine**, name it, and tap **Continue**.
 2. Run the shown one-line command on that machine (`curl -fsSL …/api/connect/i/<code> | sh`).
+   For a Windows machine, choose **Windows** and run its command in PowerShell
+   (`irm …/api/connect/w/<code> | iex`).
    It works once, for a week; the app shows its last day and can make a new one.
 3. It appears here as **Online**.
 

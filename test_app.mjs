@@ -160,6 +160,48 @@ test('a pairing command shows its last day, and none from a Möbius that sets no
   } finally { await browser.close() }
 })
 
+test('pairing starts on Mac or Linux, and Windows swaps in the PowerShell command, also after replacing it', async () => {
+  let made = 0
+  const { browser, page } = await open(script, machines({ hosts: [], write: request => {
+    if (request.method !== 'POST') return undefined
+    made += 1
+    return { body: { id: 'h2', name: 'Desk', install_command: `curl https://fixture.test/i/${made} | sh`,
+      windows_install_command: `irm https://fixture.test/w/${made} | iex` } }
+  } }))
+  try {
+    await page.getByRole('button', { name: 'Add machine' }).click()
+    await page.getByPlaceholder('My MacBook').press('Enter')
+    await page.getByText('curl https://fixture.test/i/1 | sh').waitFor()
+    const unix = page.getByRole('button', { name: 'Mac or Linux' })
+    const windows = page.getByRole('button', { name: 'Windows' })
+    assert.equal(await unix.getAttribute('aria-pressed'), 'true')
+    assert.equal(await windows.getAttribute('aria-pressed'), 'false')
+    await page.getByRole('button', { name: 'Copy command' }).click()
+    await page.getByRole('button', { name: 'Copied' }).waitFor()
+    await windows.click()
+    await page.getByText('irm https://fixture.test/w/1 | iex').waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Copied' }).count(), 0)
+    await page.getByText(/in PowerShell on the machine/).waitFor()
+    assert.equal(await page.getByText('curl https://fixture.test/i/1 | sh').count(), 0)
+    assert.equal(await windows.getAttribute('aria-pressed'), 'true')
+    await page.getByRole('button', { name: 'Make a new command' }).click()
+    await page.getByText('irm https://fixture.test/w/2 | iex').waitFor()
+    await unix.click()
+    await page.getByText('curl https://fixture.test/i/2 | sh').waitFor()
+  } finally { await browser.close() }
+})
+
+test('a Möbius without a Windows command shows no machine choice', async () => {
+  const { browser, page } = await open(script, machines({ hosts: [], write: request => request.method === 'POST'
+    ? { body: { id: 'h2', name: 'Desk', install_command: 'curl https://fixture.test/pair | sh' } } : undefined }))
+  try {
+    await page.getByRole('button', { name: 'Add machine' }).click()
+    await page.getByPlaceholder('My MacBook').press('Enter')
+    await page.getByText('curl https://fixture.test/pair | sh').waitFor()
+    assert.equal(await page.getByRole('group', { name: 'Machine type' }).count(), 0)
+  } finally { await browser.close() }
+})
+
 test('rename validates locally and shows the server’s reason in the row', async () => {
   const { browser, page, requests } = await open(script, machines({ write: request => request.method === 'PATCH'
     ? { status: 409, body: { detail: 'Another machine already uses that name.' } } : undefined }))
